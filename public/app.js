@@ -141,7 +141,7 @@ let tiers = [], buyTier = null;
       openBuy(tiers.some((x) => x.key === want) ? want : "pro");
     }
   } catch {
-    el.innerHTML = '<p class="lede">Plans did not load. Refresh the page, or email hsw365media@gmail.com.</p>';
+    el.innerHTML = '<p class="lede">Plans did not load. Refresh the page, or visit hsw365.net.</p>';
   }
 })();
 
