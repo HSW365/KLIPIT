@@ -282,8 +282,8 @@ async function pump() {
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "clip";
 
 app.use("/yt", (req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
-app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["html"], maxAge: "1h" }));
-app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html")));
+app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["html"], maxAge: "1h", setHeaders: (res, p) => { if (/\.(html|js|css)$/.test(p)) res.setHeader("Cache-Control", "no-cache"); } }));
+app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html"), { cacheControl: false, headers: { "Cache-Control": "no-cache" } }));
 
 app.post("/api/autopost/run", ytKey, async (_req, res) => { await autopostTick(); res.json(autopostState()); });
 
