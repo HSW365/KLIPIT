@@ -225,3 +225,8 @@ dialog .btn{width:100%;margin-top:18px}
 }
 @media (max-width:480px){.logo small{display:none}.hero h1{font-size:16.5vw}.sun{bottom:-14%}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}}
+
+/* owner tab sits in the header without covering buttons */
+.nav .wrap{padding-right:max(168px,env(safe-area-inset-right))}
+body .hswo-tab{top:calc(14px + env(safe-area-inset-top))}
+@media(max-width:900px){.nav .btn-sun{display:none}}

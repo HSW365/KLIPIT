@@ -11,7 +11,7 @@ import { clipStream, ClipError } from "./lib/clipper.js";
 import { issueToken, requireAuth, limited, safeEqual } from "./lib/auth.js";
 import { normalizeSource } from "../public/links.js";
 import { startAutopost, autopostState, tick as autopostTick } from "./lib/autopost.js";
-import { platformStatus } from "./lib/publish.js";
+import { platformStatus, makeCopy } from "./lib/publish.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -198,6 +198,32 @@ app.post("/api/yt/submit", requireAuth, async (req, res) => {
     console.error("[yt submit]", e.message);
     res.status(500).json({ error: "Could not submit that clip. Try again." });
   }
+});
+
+// Owner posts from their own phone or PC: hand back the title + description for a clip...
+async function ownerClip(req, res) {
+  if (!OWNER_EMAILS.includes(String(req.email).toLowerCase())) { res.status(403).json({ error: "Owner only." }); return null; }
+  const job = await getJob(String(req.body?.jobId || ""));
+  const i = Number(req.body?.index);
+  if (!job || job.email !== req.email || !Number.isInteger(i) || !job.clips?.[i]) { res.status(404).json({ error: "Clip not found." }); return null; }
+  return { job, i };
+}
+
+app.post("/api/yt/copy", requireAuth, async (req, res) => {
+  try {
+    const c = await ownerClip(req, res); if (!c) return;
+    const { title, description } = await makeCopy(c.job.clips[c.i], c.job);
+    res.json({ title, description });
+  } catch (e) { console.error("[yt copy]", e.message); res.status(500).json({ error: "Could not prepare that clip. Try again." }); }
+});
+
+// ...and take it out of the upload queues once shared, so it never posts twice.
+app.post("/api/yt/shared", requireAuth, async (req, res) => {
+  try {
+    const c = await ownerClip(req, res); if (!c) return;
+    if (c.job.clips[c.i].yt !== "posted") await setClipYt(c.job.id, c.i, { yt: "shared", pub: "shared", yt_at: new Date().toISOString() });
+    res.json({ ok: true });
+  } catch (e) { console.error("[yt shared]", e.message); res.status(500).json({ error: "Could not update that clip." }); }
 });
 
 const ytKey = (req, res, next) =>
