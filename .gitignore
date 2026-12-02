@@ -3,3 +3,14 @@ node_modules/
 *.log
 tmp/
 .DS_Store
+.env.*
+*.pem
+*.key
+*.p12
+*.p8
+*.mobileprovision
+*.keystore
+*.jks
+service-account*.json
+secrets/
+*.sqlite
