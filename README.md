@@ -6,7 +6,7 @@ Paste a GTA6 stream link → Klipit finds the viral moments and cuts ready-to-po
 
 - **Frontend** — static landing + pricing + clipper (`/public`), served by the backend.
 - **Backend** — Node/Express (`/server`): Stripe checkout + webhook, clip job API.
-- **Engine** — `yt-dlp` reads the stream captions, **Claude** picks the best 15–45s moments, `yt-dlp` pulls only those segments, `ffmpeg` renders them vertical (9:16) with captions/watermark by tier.
+- **Engine** — `yt-dlp` reads the stream captions, **Claude** picks the best 60–90s moments, `yt-dlp` pulls only those segments, `ffmpeg` renders them vertical (9:16) with captions/watermark by tier.
 - **Data** — Supabase (subscribers, jobs, clip storage).
 
 ## How the clipping actually works

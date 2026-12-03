@@ -24,7 +24,7 @@ export async function pickHighlights(transcript, count, maxSeconds) {
 
   const sys =
     "You are a short-form video editor for a GTA 6 clipping tool. " +
-    "From a stream transcript you select the most viral, self-contained 15-45 second moments " +
+    "From a stream transcript you select the most viral, self-contained 60-90 second moments " +
     "for TikTok / Reels / Shorts. Prioritize: funny fails, clutch plays, rage, shock reactions, " +
     "unexpected chaos, and quotable lines. Each clip must stand alone without setup. " +
     "Return ONLY JSON, no prose.";
@@ -32,13 +32,13 @@ export async function pickHighlights(transcript, count, maxSeconds) {
   const user =
     `Pick the ${count} best clip moments from this timestamped transcript.\n` +
     `Return a JSON array of exactly up to ${count} objects with keys: ` +
-    `start (seconds int), end (seconds int, 15-45s after start), title (<=60 chars, punchy, no emojis), ` +
+    `start (seconds int), end (seconds int, 60-90s after start; include the setup and the payoff), title (<=60 chars, punchy, no emojis), ` +
     `caption (<=90 chars hook line, no emojis). Order by virality, best first.\n\n` +
     `TRANSCRIPT:\n${lines}`;
 
   const resp = await anthropic().messages.create({
     model: "claude-sonnet-4-6",
-    max_tokens: 2000,
+    max_tokens: 6000,
     system: sys,
     messages: [{ role: "user", content: user }],
   });
@@ -57,7 +57,7 @@ export async function pickHighlights(transcript, count, maxSeconds) {
     .filter((p) => Number.isFinite(p.start) && Number.isFinite(p.end) && p.end > p.start)
     .map((p) => ({
       start: Math.max(0, Math.floor(p.start)),
-      end: Math.min(Math.floor(p.start) + 45, Math.max(Math.floor(p.end), Math.floor(p.start) + 15)),
+      end: Math.min(Math.floor(p.start) + 90, Math.max(Math.floor(p.end), Math.floor(p.start) + 62)),
       title: String(p.title || "GTA6 Clip").slice(0, 60),
       caption: String(p.caption || "").slice(0, 90),
     }))
@@ -85,7 +85,7 @@ export async function rankCandidates(cands, count) {
       model: "claude-sonnet-4-6",
       max_tokens: 3000,
       system:
-        "You are a short-form editor for a GTA 6 stream clipping tool. Each candidate is a 35 second window around a spike " +
+        "You are a short-form editor for a GTA 6 stream clipping tool. Each candidate is a 75 second window around a spike " +
         "in the streamer's audio (yelling, laughing, rage, chat-worthy reactions) with what was said. Pick the windows most " +
         "likely to get shared on TikTok, Reels and Shorts. Prefer clear reactions and quotable lines. Return ONLY JSON.",
       messages: [{

@@ -186,9 +186,9 @@ async function audioHighlights(url, windowSec, count, work, onProgress) {
   const want = count + Math.min(count, 8);
   for (const [v, i] of order) {
     if (peaks.length >= want || !Number.isFinite(v)) break;
-    if (peaks.every((p) => Math.abs(p - i) > 45)) peaks.push(i);
+    if (peaks.every((p) => Math.abs(p - i) > 90)) peaks.push(i);
   }
-  const cands = peaks.map((p) => ({ start: Math.max(0, p - 22), end: Math.min(rms.length, p + 13), peak: p, loud: +score[p].toFixed(1), text: "" }));
+  const cands = peaks.map((p) => ({ start: Math.max(0, Math.min(p - 45, rms.length - 75)), end: Math.min(rms.length, Math.max(p + 30, 75)), peak: p, loud: +score[p].toFixed(1), text: "" }));
 
   // transcribe the strongest spikes only, so long streams stay fast
   const audio = existsSync(local) ? local : src;
