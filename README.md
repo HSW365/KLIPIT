@@ -51,7 +51,7 @@ The `Dockerfile` installs ffmpeg + yt-dlp + fonts. Push to GitHub, create a Rend
 > Video processing needs real RAM/CPU — the Render **Starter** plan, not free. Free tier will time out and spin down mid-job.
 
 ## Contact
-HSW365 · hsw365media@gmail.com
+HSW365 · info@hsw365.net
 
 Not affiliated with or endorsed by Rockstar Games / Take-Two. Users are responsible for the rights to any stream they submit.
 
