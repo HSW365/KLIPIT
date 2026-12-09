@@ -11,7 +11,7 @@ import { clipStream, ClipError } from "./lib/clipper.js";
 import { issueToken, requireAuth, limited, safeEqual } from "./lib/auth.js";
 import { normalizeSource } from "../public/links.js";
 import { startAutopost, autopostState, tick as autopostTick } from "./lib/autopost.js";
-import { platformStatus, makeCopy } from "./lib/publish.js";
+import { platformStatus, makeCopy, publishClip } from "./lib/publish.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -208,6 +208,21 @@ async function ownerClip(req, res) {
   if (!job || job.email !== req.email || !Number.isInteger(i) || !job.clips?.[i]) { res.status(404).json({ error: "Clip not found." }); return null; }
   return { job, i };
 }
+
+// Owner: one tap posts the clip straight to the connected HSW365MEDIA channel. No Google sign-in.
+app.post("/api/yt/post", requireAuth, async (req, res) => {
+  try {
+    const c = await ownerClip(req, res); if (!c) return;
+    const clip = c.job.clips[c.i];
+    if (clip.yt === "posted" && clip.yt_url) return res.json({ url: clip.yt_url });
+    if (!platformStatus().youtube) return res.status(503).json({ error: "YouTube is not connected on the server yet." });
+    const posts = await publishClip({ ...clip, only: ["youtube"] }, c.job, clip.posts || {});
+    const yt = posts.youtube;
+    if (yt?.status !== "posted") { await setClipYt(c.job.id, c.i, { posts }); return res.status(502).json({ error: "YouTube said no: " + String(yt?.error || "try again").slice(0, 140) }); }
+    await setClipYt(c.job.id, c.i, { posts, yt: "posted", yt_url: yt.url, pub: "posted", pub_at: clip.pub_at || new Date().toISOString() });
+    res.json({ url: yt.url });
+  } catch (e) { console.error("[yt post]", e.message); res.status(500).json({ error: "Could not post that clip. Try again." }); }
+});
 
 app.post("/api/yt/copy", requireAuth, async (req, res) => {
   try {

@@ -55,6 +55,16 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
     }
     if (!picks.length) throw new ClipError("Klipit could not find clear highlight moments in that stream. Try a longer stream or a different VOD.");
 
+    // Every clip is at least one minute long (never a few seconds): widen short picks around their middle.
+    const MIN_CLIP = 60, TARGET = 65;
+    picks = picks.map((p) => {
+      if (p.end - p.start >= MIN_CLIP) return p;
+      const mid = (p.start + p.end) / 2;
+      let start = Math.max(0, Math.round(mid - TARGET / 2));
+      let end = start + TARGET;
+      if (end > window) { end = Math.floor(window); start = Math.max(0, end - TARGET); }
+      return { ...p, start, end };
+    });
     picks.sort((a, b) => a.start - b.start);
     onProgress("Opening the video");
     const media = await mediaUrls(sourceUrl, tier.resolution);

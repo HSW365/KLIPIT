@@ -274,41 +274,17 @@ function gallery(j) {
 }
 const fileName = (t, k) => `klipit-${String(k + 1).padStart(2, "0")}-${t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}.mp4`;
 
-// Owner: tap once to load the clip, tap again to hand it to YouTube (share sheet on phones, Studio on PC).
-const ready = new Map();
+// Owner: one tap posts the clip straight to the connected HSW365MEDIA YouTube channel.
 async function ownerPost(btn) {
-  const id = btn.dataset.share;
-  const [jobId, index] = id.split(":");
-  const got = ready.get(id);
-  if (!got) {
-    const label = btn.textContent;
-    btn.disabled = true; btn.textContent = "Getting clip";
-    try {
-      const clip = me.jobs.find((j) => j.id === jobId).clips[Number(index)];
-      const [copy, res] = await Promise.all([api("/api/yt/copy", { method: "POST", body: { jobId, index: Number(index) } }), fetch(clip.url)]);
-      if (!res.ok) throw new Error("Clip did not load. Try again.");
-      ready.set(id, { copy, file: new File([await res.blob()], fileName(clip.title, Number(index)), { type: "video/mp4" }) });
-      btn.textContent = "Open YouTube"; btn.classList.replace("btn-ghost", "btn-sun");
-    } catch (err) { btn.textContent = label; toast(err.message || "Could not load that clip"); }
-    btn.disabled = false;
-    return;
-  }
-  const { copy, file } = got;
-  navigator.clipboard?.writeText(`${copy.title}\n\n${copy.description}`).catch(() => {});
-  if (matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
-    toast("Title copied. Pick YouTube, or Save Video and upload it in the app.");
-    try { await navigator.share({ files: [file], title: copy.title }); }
-    catch (err) { if (err.name !== "AbortError") toast("Share did not open. Use Download."); return; }
-  } else {
-    window.open("https://www.youtube.com/upload", "_blank", "noopener");
+  const [jobId, index] = btn.dataset.share.split(":");
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "Posting";
+  try {
+    const { url } = await api("/api/yt/post", { method: "POST", body: { jobId, index: Number(index) } });
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(file); a.download = file.name; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    toast("Clip downloaded and title copied. Drop it into YouTube.");
-  }
-  ready.delete(id);
-  btn.textContent = "Post again"; btn.classList.replace("btn-sun", "btn-ghost");
-  api("/api/yt/shared", { method: "POST", body: { jobId, index: Number(index) } }).catch(() => {});
+    a.className = "btn btn-ghost"; a.href = url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "On YouTube";
+    btn.replaceWith(a); toast("Posted to HSW365MEDIA on YouTube");
+  } catch (err) { btn.disabled = false; btn.textContent = label; toast(err.message || "Could not post"); }
 }
 
 $("#jobs").addEventListener("click", async (e) => {
