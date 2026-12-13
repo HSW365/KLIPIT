@@ -51,12 +51,90 @@ export async function getSubscriberByEmail(email) {
     .eq("status", "active")
     .order("updated_at", { ascending: false });
   if (error) throw error;
-  if (!data?.length) return null;
+  // Cash App / Zelle plans (p2p_) run for the month that was paid; after that they need a new payment.
+  const live = (data || []).filter((r) => !r.stripe_customer_id?.startsWith("p2p_") || (r.current_period_end && new Date(r.current_period_end).getTime() > Date.now()));
+  if (!live.length) return null;
   const rank = (r) => (r.stripe_customer_id?.startsWith("cus_") ? 0 : r.stripe_customer_id?.startsWith("comp_") ? 1 : 2);
-  return [...data].sort((a, b) => rank(a) - rank(b))[0];
+  return [...live].sort((a, b) => rank(a) - rank(b))[0];
 }
 
 export const isComp = (sub) => !sub?.stripe_customer_id || sub.stripe_customer_id.startsWith("comp_");
+export const isP2P = (sub) => !!sub?.stripe_customer_id?.startsWith("p2p_");
+
+// --- Cash App / Zelle orders (klipit_orders) ---
+
+export async function createOrder({ email, tier, method, amountCents, payerHandle, code }) {
+  const { data, error } = await supaClient()
+    .from("klipit_orders")
+    .insert({ email: email.toLowerCase(), tier, method, amount_cents: amountCents, payer_handle: payerHandle || null, code })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function listOrders(limit = 100) {
+  const { data, error } = await supaClient()
+    .from("klipit_orders")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) throw error;
+  return data || [];
+}
+
+export async function getOrder(id) {
+  const { data, error } = await supaClient().from("klipit_orders").select("*").eq("id", id).maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+// The order code is the sign-in code for a Cash App / Zelle plan.
+export async function findOrderByCode(email, code) {
+  const { data, error } = await supaClient()
+    .from("klipit_orders")
+    .select("*")
+    .eq("email", email.toLowerCase())
+    .eq("code", String(code || "").trim().toUpperCase())
+    .neq("status", "rejected")
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+export async function latestOrder(email) {
+  const { data, error } = await supaClient()
+    .from("klipit_orders")
+    .select("id,tier,method,amount_cents,code,status,created_at")
+    .eq("email", email.toLowerCase())
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+export async function reviewOrder(id, status, by) {
+  const { data, error } = await supaClient()
+    .from("klipit_orders")
+    .update({ status, reviewed_at: new Date().toISOString(), reviewed_by: by })
+    .eq("id", id)
+    .eq("status", "pending")
+    .select()
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+// Turn on (or extend by 30 days) a plan paid by Cash App / Zelle.
+export async function activateP2P(email, tier, days = 30) {
+  const db = supaClient();
+  const id = "p2p_" + email.toLowerCase();
+  const { data: cur } = await db.from("klipit_subscribers").select("current_period_end").eq("stripe_customer_id", id).maybeSingle();
+  const curEnd = cur?.current_period_end ? new Date(cur.current_period_end).getTime() : 0;
+  const end = new Date(Math.max(curEnd, Date.now()) + days * 864e5).toISOString();
+  return upsertSubscriber({ email, stripeCustomerId: id, tier, status: "active", currentPeriodEnd: end });
+}
 
 // --- clip jobs ---
 

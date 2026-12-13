@@ -230,3 +230,11 @@ dialog .btn{width:100%;margin-top:18px}
 .nav .wrap{padding-right:max(168px,env(safe-area-inset-right))}
 body .hswo-tab{top:calc(14px + env(safe-area-inset-top))}
 @media(max-width:900px){.nav .btn-sun{display:none}}
+.pay-pick button b{font-size:17px}
+.paybox{border:1px solid var(--line2);border-radius:14px;padding:14px 16px;margin:12px 0;display:grid;gap:8px}
+.paybox p{margin:0}
+.paybox b{color:var(--text)}
+.owner-orders{margin-top:18px;display:grid;gap:10px}
+.owner-orders .oo{border:1px solid var(--line2);border-radius:12px;padding:12px 14px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between}
+.owner-orders .oo span{color:var(--mut);font-size:13px}
+.owner-orders .oo div:last-child{display:flex;gap:8px}

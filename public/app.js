@@ -145,35 +145,103 @@ let tiers = [], buyTier = null;
   }
 })();
 
+// How people pay: Cash App, Zelle, and card (Stripe when it is set up, otherwise the hsw365.net store listing).
+let payOpts = { card: false, storeTiers: [], cashapp: "$hsw365", zelle: "856-796-8081", payee: "HSW365 Media LLC" };
+let buyMethod = "cashapp";
+api("/api/pay-options").then((o) => { payOpts = o; if ($("#buy").open) paintBuy(); }).catch(() => {});
+const cardFor = (key) => payOpts.card || (payOpts.storeTiers || []).includes(key);
+
 function paintBuy() {
   const t = tiers.find((x) => x.key === buyTier);
   $("#buy-plan").textContent = `${t.name} · $${t.priceUsd} a month`;
   $("#buy-pick").innerHTML = tiers.map((x) => `<button type="button" role="radio" aria-checked="${x.key === buyTier}" data-pick="${x.key}"><b>$${x.priceUsd}</b><span>${esc(x.name)} · ${x.clipsPerStream} clips</span></button>`).join("");
   $$("button[data-pick]", $("#buy-pick")).forEach((b) => b.addEventListener("click", () => { buyTier = b.dataset.pick; paintBuy(); }));
+  const methods = [["cashapp", "Cash App", payOpts.cashapp], ["zelle", "Zelle", payOpts.zelle]];
+  if (cardFor(buyTier)) methods.push(["card", "Card", payOpts.card ? "Stripe" : "Card, Apple Pay, PayPal"]);
+  if (!methods.some(([k]) => k === buyMethod)) buyMethod = "cashapp";
+  $("#buy-method").innerHTML = methods.map(([k, n, sub]) => `<button type="button" role="radio" aria-checked="${k === buyMethod}" data-method="${k}"><b>${n}</b><span>${esc(sub)}</span></button>`).join("");
+  $$("button[data-method]", $("#buy-method")).forEach((b) => b.addEventListener("click", () => { buyMethod = b.dataset.method; paintBuy(); }));
+  $("#buy-handle-f").hidden = buyMethod === "card";
+  $("#buy-handle-l").textContent = buyMethod === "cashapp" ? "Your $cashtag" : "Name on your Zelle account";
+  $("#buy-handle").placeholder = buyMethod === "cashapp" ? "$yourcashtag" : "First Last";
+  $("#buy-go").textContent = buyMethod === "card" ? "Continue to card checkout" : `Get my ${buyMethod === "cashapp" ? "Cash App" : "Zelle"} order code`;
 }
 function openBuy(key) {
   buyTier = key; paintBuy(); msg($("#buy-msg"), "");
+  $("#buy-form").hidden = false; $("#buy-pay").hidden = true; $("#buy-pick").hidden = false; $("#buy-note").hidden = false;
   if (me?.email) $("#buy-email").value = me.email;
   openDialog($("#buy"));
   setTimeout(() => $("#buy-email").focus(), 60);
+}
+function showPay(o, pay) {
+  $("#buy-form").hidden = true; $("#buy-pick").hidden = true; $("#buy-note").hidden = true; $("#buy-pay").hidden = false;
+  $("#pay-code").textContent = o.code;
+  const open = $("#pay-open");
+  if (o.method === "cashapp") {
+    $("#pay-what").textContent = `Send $${o.amount} on Cash App to finish your ${o.tier} plan.`;
+    $("#pay-to").innerHTML = `Cash App <b>${esc(pay.to)}</b>, amount <b>$${o.amount}</b>`;
+    open.textContent = "Open Cash App"; open.href = pay.url; open.hidden = false;
+  } else if (o.method === "zelle") {
+    $("#pay-what").textContent = `Send $${o.amount} by Zelle to finish your ${o.tier} plan.`;
+    $("#pay-to").innerHTML = `Zelle <b>${esc(pay.to)}</b> (${esc(pay.payee || "")}), amount <b>$${o.amount}</b>`;
+    open.hidden = true;
+  } else {
+    $("#pay-what").textContent = `Pay $${o.amount} by card, Apple Pay or PayPal on hsw365.net.`;
+    $("#pay-to").innerHTML = `Checkout opens on <b>hsw365.net</b>, amount <b>$${o.amount}</b>`;
+    open.textContent = "Open card checkout"; open.href = pay.url; open.hidden = false;
+  }
 }
 $("#buy-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = $("#buy-email").value.trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return msg($("#buy-msg"), "Enter a valid email.");
   const btn = $("button[type=submit]", e.target);
-  busy(btn, true, "Opening checkout");
+  if (buyMethod === "card" && payOpts.card) {
+    busy(btn, true, "Opening checkout");
+    try {
+      const { url: to } = await api("/api/checkout", { method: "POST", body: { tier: buyTier, email } });
+      location.href = to;
+    } catch (err) { busy(btn, false); msg($("#buy-msg"), err.message); }
+    return;
+  }
+  const payerHandle = $("#buy-handle").value.trim();
+  if (buyMethod !== "card" && payerHandle.length < 2) return msg($("#buy-msg"), buyMethod === "cashapp" ? "Add your $cashtag so we can match your payment." : "Add the name on your Zelle account so we can match your payment.");
+  busy(btn, true, "Saving your order");
   try {
-    const { url: to } = await api("/api/checkout", { method: "POST", body: { tier: buyTier, email } });
-    location.href = to;
-  } catch (err) { busy(btn, false); msg($("#buy-msg"), err.message); }
+    const r = await api("/api/order", { method: "POST", body: { tier: buyTier, email, method: buyMethod === "card" ? "store" : buyMethod, payerHandle } });
+    token = r.token; lsSet(KEY, token);
+    showPay(r.order, r.pay);
+    loadMe();
+    if (r.order.method === "store") window.open(r.pay.url, "_blank", "noopener");
+  } catch (err) { msg($("#buy-msg"), err.message); }
+  finally { busy(btn, false); }
 });
+
+// Owner: Cash App / Zelle / store orders to match and turn on.
+async function loadOwnerOrders() {
+  const box = $("#owner-orders");
+  if (!me?.plan?.owner) { box.hidden = true; return; }
+  try {
+    const { orders } = await api("/api/owner/orders");
+    const pending = orders.filter((o) => o.status === "pending");
+    const label = { cashapp: "Cash App", zelle: "Zelle", store: "Card (hsw365.net)" };
+    box.hidden = false;
+    box.innerHTML = `<b>Payments to match (${pending.length})</b>` + (pending.length ? pending.map((o) => `
+      <div class="oo"><div><b>${esc(o.code)}</b> · $${(o.amount_cents / 100).toFixed(2)} ${esc(o.tier)} · ${esc(label[o.method] || o.method)}${o.payer_handle ? " from " + esc(o.payer_handle) : ""}<br><span>${esc(o.email)} · ${new Date(o.created_at).toLocaleString()}</span></div>
+      <div><button class="btn btn-sun btn-sm" type="button" data-oo="approve" data-id="${esc(o.id)}">Paid, turn on</button><button class="btn btn-ghost btn-sm" type="button" data-oo="reject" data-id="${esc(o.id)}">Not paid</button></div></div>`).join("") : '<span>No payments waiting.</span>');
+    $$("button[data-oo]", box).forEach((b) => b.addEventListener("click", async () => {
+      busy(b, true, "Saving");
+      try { await api(`/api/owner/orders/${b.dataset.id}/${b.dataset.oo}`, { method: "POST" }); toast(b.dataset.oo === "approve" ? "Plan turned on" : "Order closed"); loadOwnerOrders(); }
+      catch (err) { busy(b, false); toast(err.message); }
+    }));
+  } catch (err) { box.hidden = true; }
+}
 
 // ---------- auth ----------
 $("#signin").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = $("#si-email").value.trim(), proof = $("#si-proof").value.trim();
-  if (!email || !proof) return msg($("#si-msg"), "Enter your email and the last 4 digits of your card.");
+  if (!email || !proof) return msg($("#si-msg"), "Enter your email and your order code.");
   const btn = $("button[type=submit]", e.target);
   busy(btn, true, "Signing in");
   try {
@@ -223,11 +291,15 @@ function render() {
   const p = me.plan;
   $("#me-email").textContent = me.email;
   $("#plan-pill").textContent = p ? `${p.name}${p.owner ? " · Owner" : ""}` : "No active plan";
-  $("#me-renew").textContent = p?.owner ? "Free full access" : p?.renews ? `Renews ${new Date(p.renews).toLocaleDateString()}` : "";
+  $("#me-renew").textContent = p?.owner ? "Free full access" : p?.renews ? `${p.manual ? "Paid through" : "Renews"} ${new Date(p.renews).toLocaleDateString()}` : "";
   $("#billing").hidden = !p || p.owner;
   $("#plan-note").textContent = p
     ? `Your plan: ${p.clipsPerStream} clips per stream, scans up to ${p.maxMinutes >= 60 ? p.maxMinutes / 60 + " hours" : p.maxMinutes + " minutes"}, ${p.resolution}p.`
-    : "Your plan is not active. Pick a plan to keep clipping.";
+    : me.order
+      ? `Your order ${me.order.code} for $${me.order.amount} is waiting for payment to be matched. ${me.order.method === "cashapp" ? `Send it on Cash App to ${me.order.pay.to}` : me.order.method === "zelle" ? `Send it by Zelle to ${me.order.pay.to}` : "Pay it on hsw365.net"} with ${me.order.code} in the note.`
+      : "Your plan is not active. Pick a plan to keep clipping.";
+  $("#billing").hidden = !p || p.owner || p.manual;
+  loadOwnerOrders();
   renderJobs(me.jobs || []);
   if ((me.jobs || []).some((j) => j.status === "queued" || j.status === "processing")) schedulePoll();
 }

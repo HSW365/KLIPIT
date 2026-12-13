@@ -1,4 +1,5 @@
 import "dotenv/config";
+import crypto from "node:crypto";
 import express from "express";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -6,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { TIERS, getTier } from "./lib/tiers.js";
 import { createCheckoutSession, handleWebhook, confirmCheckout, cardLast4, billingPortal } from "./lib/stripe.js";
-import { getSubscriberByEmail, isComp, createJob, updateJob, getJob, listJobs, failStuckJobs, uploadClip, setClipYt, listYtQueue, queueJobForPublish, OWNER_EMAILS } from "./lib/supabase.js";
+import { getSubscriberByEmail, isComp, isP2P, createOrder, listOrders, findOrderByCode, latestOrder, reviewOrder, activateP2P, createJob, updateJob, getJob, listJobs, failStuckJobs, uploadClip, setClipYt, listYtQueue, queueJobForPublish, OWNER_EMAILS } from "./lib/supabase.js";
 import { clipStream, ClipError } from "./lib/clipper.js";
 import { issueToken, requireAuth, limited, safeEqual } from "./lib/auth.js";
 import { normalizeSource } from "../public/links.js";
@@ -41,7 +42,8 @@ app.use(express.json({ limit: "20kb" }));
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
-    stripe: Boolean(process.env.STRIPE_SECRET_KEY),
+    stripe: cardReady(),
+    cashapp_zelle: true,
     claude: Boolean(process.env.ANTHROPIC_API_KEY),
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     queue: queue.length,
@@ -53,8 +55,67 @@ app.get("/api/tiers", (_req, res) => {
   res.json(Object.values(TIERS).map(({ priceEnv, ...t }) => t));
 });
 
+// Card checkout only when a real Stripe secret key is set (sk_ or rk_), so a bad key never shows a dead button.
+const cardReady = () => /^(sk|rk)_(live|test)_/.test(process.env.STRIPE_SECRET_KEY || "");
+
+// Cash App and Zelle: where to send the money. Same handles as the other HSW365 apps.
+const PAY = {
+  cashtag: process.env.KLIPIT_CASHTAG || "$hsw365",
+  zelle: process.env.KLIPIT_ZELLE || "856-796-8081",
+  payee: process.env.KLIPIT_PAYEE || "HSW365 Media LLC",
+};
+// Card, Apple Pay and PayPal through the hsw365.net store, for plans that have a store listing at the same price.
+// Klipit's store listing is one $20 variant, which matches Pro only.
+const STORE_VARIANT = { pro: "47929079169185" };
+const storeUrl = (tier, email, code) =>
+  `https://hsw365.net/cart/${STORE_VARIANT[tier]}:1?checkout[email]=${encodeURIComponent(email)}&attributes[klipit_order]=${encodeURIComponent(code)}`;
+
+app.get("/api/pay-options", (_req, res) => {
+  res.json({ card: cardReady(), storeTiers: Object.keys(STORE_VARIANT), cashapp: PAY.cashtag, zelle: PAY.zelle, payee: PAY.payee });
+});
+
+const newCode = () => {
+  const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  return "KL-" + Array.from(crypto.randomBytes(6), (b) => abc[b % abc.length]).join("");
+};
+
+// Cash App / Zelle order: saves it as pending, signs the buyer in, and returns what to send.
+// The owner turns the plan on after matching the payment (owner panel in the app).
+app.post("/api/order", async (req, res) => {
+  try {
+    const tier = String(req.body?.tier || "");
+    const method = String(req.body?.method || "");
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    let handle = String(req.body?.payerHandle || "").trim().slice(0, 60);
+    if (!TIERS[tier]) return res.status(400).json({ error: "Pick a plan." });
+    if (!["cashapp", "zelle", "store"].includes(method)) return res.status(400).json({ error: "Pick Cash App, Zelle or card." });
+    if (method === "store" && !STORE_VARIANT[tier]) return res.status(400).json({ error: "Card checkout isn't open for this plan yet. Pick Cash App or Zelle." });
+    if (!EMAIL_RE.test(email)) return res.status(400).json({ error: "Enter a valid email." });
+    if (method !== "store" && handle.length < 2) return res.status(400).json({ error: method === "cashapp" ? "Add your $cashtag so we can match your payment." : "Add the name on your Zelle account so we can match your payment." });
+    if (method === "cashapp" && !handle.startsWith("$")) handle = "$" + handle;
+    if (limited(`ord:${req.ip}`, 10, 60 * 60e3)) return res.status(429).json({ error: "Too many orders from here. Try again in an hour." });
+    const amountCents = Math.round(TIERS[tier].priceUsd * 100);
+    const order = await createOrder({ email, tier, method, amountCents, payerHandle: handle, code: newCode() });
+    const dollars = (amountCents / 100).toFixed(amountCents % 100 ? 2 : 0);
+    res.json({
+      token: issueToken(email),
+      email,
+      order: { code: order.code, tier, method, amount: amountCents / 100, status: order.status },
+      pay: method === "cashapp"
+        ? { to: PAY.cashtag, url: `https://cash.app/${PAY.cashtag}/${dollars}` }
+        : method === "store"
+          ? { to: "hsw365.net", url: storeUrl(tier, email, order.code) }
+          : { to: PAY.zelle, payee: PAY.payee },
+    });
+  } catch (e) {
+    console.error("[order]", e.message);
+    res.status(500).json({ error: "Could not save your order. Try again in a minute." });
+  }
+});
+
 app.post("/api/checkout", async (req, res) => {
   try {
+    if (!cardReady()) return res.status(503).json({ error: "Card payments are paused. Pay with Cash App or Zelle." });
     const { tier, email } = req.body || {};
     if (!TIERS[tier]) return res.status(400).json({ error: "Pick a plan." });
     if (email && !EMAIL_RE.test(email)) return res.status(400).json({ error: "Enter a valid email." });
@@ -87,9 +148,15 @@ app.post("/api/auth/signin", async (req, res) => {
     const proof = String(req.body?.proof || "").trim();
     if (!EMAIL_RE.test(email)) return res.status(400).json({ error: "Enter the email on your plan." });
     if (limited(`ip:${req.ip}`, 20) || limited(`em:${email}`)) return res.status(429).json({ error: "Too many tries. Wait 15 minutes and try again." });
+    const nope = () => res.status(401).json({ error: "That email and code do not match a plan." });
+    // Cash App / Zelle buyers sign in with their order code (works while the payment is being checked too).
+    if (/^KL-/i.test(proof)) {
+      const o = await findOrderByCode(email, proof);
+      if (!o) return nope();
+      return res.json({ token: issueToken(email), email });
+    }
     const sub = await getSubscriberByEmail(email);
-    const nope = () => res.status(401).json({ error: "That email and card do not match an active plan." });
-    if (!sub) return nope();
+    if (!sub || isP2P(sub)) return nope();
     if (isComp(sub)) {
       if (!safeEqual(proof, process.env.OWNER_KEY)) return nope();
     } else {
@@ -126,14 +193,38 @@ app.get("/api/me", requireAuth, async (req, res) => {
     const sub = await getSubscriberByEmail(req.email);
     const jobs = await listJobs(req.email);
     const t = sub && getTier(sub.tier);
+    const last = await latestOrder(req.email).catch(() => null);
     res.json({
       email: req.email,
-      plan: sub ? { ...(({ priceEnv, ...x }) => x)(t), status: sub.status, renews: sub.current_period_end, owner: isComp(sub) } : null,
+      plan: sub ? { ...(({ priceEnv, ...x }) => x)(t), status: sub.status, renews: sub.current_period_end, owner: isComp(sub), manual: isP2P(sub) } : null,
+      order: last && last.status === "pending" ? { code: last.code, tier: last.tier, method: last.method, amount: last.amount_cents / 100, status: last.status, pay: last.method === "cashapp" ? { to: PAY.cashtag, url: `https://cash.app/${PAY.cashtag}/${(last.amount_cents / 100).toFixed(last.amount_cents % 100 ? 2 : 0)}` } : last.method === "store" ? { to: "hsw365.net", url: storeUrl(last.tier, req.email, last.code) } : { to: PAY.zelle, payee: PAY.payee } } : null,
       jobs: jobs.map((j) => ({ ...j, position: queuePos(j.id) })),
     });
   } catch (e) {
     console.error("[me]", e.message);
     res.status(500).json({ error: "Could not load your account." });
+  }
+});
+
+// ---- owner: Cash App / Zelle orders ----
+const requireOwner = (req, res, next) => (OWNER_EMAILS.includes(req.email) ? next() : res.status(403).json({ error: "Owner only." }));
+
+app.get("/api/owner/orders", requireAuth, requireOwner, async (_req, res) => {
+  try { res.json({ orders: await listOrders() }); }
+  catch (e) { console.error("[owner orders]", e.message); res.status(500).json({ error: "Could not load orders." }); }
+});
+
+app.post("/api/owner/orders/:id/:action", requireAuth, requireOwner, async (req, res) => {
+  try {
+    const action = req.params.action;
+    if (action !== "approve" && action !== "reject") return res.status(400).json({ error: "Unknown action." });
+    const o = await reviewOrder(req.params.id, action === "approve" ? "approved" : "rejected", req.email);
+    if (!o) return res.status(409).json({ error: "That order was already handled." });
+    if (action === "approve") await activateP2P(o.email, o.tier);
+    res.json({ ok: true, order: o });
+  } catch (e) {
+    console.error("[owner review]", e.message);
+    res.status(500).json({ error: "Could not update that order." });
   }
 });
 

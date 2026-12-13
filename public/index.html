@@ -100,7 +100,7 @@
 <section class="block glow" id="library"><div class="wrap">
   <div class="sec-head"><p class="k">Your library</p><h2>Your clips. <span class="grad">One place.</span></h2></div>
   <div class="gate" id="gate">
-    <div><h3>Sign in to see your clips</h3><p>Use the email on your plan and the last 4 digits of the card it bills. Just subscribed? You are signed in automatically after checkout.</p></div>
+    <div><h3>Sign in to see your clips</h3><p>Use the email on your plan and your order code. Just ordered? You are already signed in on this device.</p></div>
     <div class="gate-btns"><button class="btn btn-sun" type="button" data-open="auth">Sign in</button><a class="btn btn-ghost" href="#pricing">See plans</a></div>
   </div>
   <div id="app" hidden>
@@ -109,12 +109,13 @@
       <div class="lib-actions"><button class="btn btn-ghost btn-sm" id="billing" type="button">Billing</button><button class="btn btn-ghost btn-sm" id="signout" type="button">Sign out</button></div>
     </div>
     <p class="plan-note" id="plan-note"></p>
+    <div id="owner-orders" class="owner-orders" hidden></div>
     <div id="jobs" class="jobs"></div>
   </div>
 </div></section>
 
 <section class="block" id="pricing"><div class="wrap">
-  <div class="sec-head"><p class="k">Plans</p><h2>Pick your <span class="grad">speed.</span></h2><p class="lede">More clips, longer streams and sharper video as you go up. Billed monthly through Stripe. Cancel anytime.</p></div>
+  <div class="sec-head"><p class="k">Plans</p><h2>Pick your <span class="grad">speed.</span></h2><p class="lede">More clips, longer streams and sharper video as you go up. Pay monthly by Cash App, Zelle or card.</p></div>
   <div id="tiers"><p class="lede">Loading plans</p></div>
   <p class="tiny">Trouble checking out? Visit <a href="https://hsw365.net">hsw365.net</a>.</p>
 </div></section>
@@ -126,8 +127,8 @@
     <details><summary>How many clips do I get?</summary><p>It depends on your plan: 3 per stream on Starter, 15 on Pro and 40 on Elite.</p></details>
     <details><summary>Do Twitch VODs without captions work?</summary><p>Yes. When a VOD has no captions, Klipit listens to the audio, finds the biggest reactions, transcribes those moments and picks the best ones.</p></details>
     <details><summary>Can I clip a stream while it is live?</summary><p>Paste the link once the stream ends and the VOD is up. Klipit clips finished streams and VODs.</p></details>
-    <details><summary>How do I sign in on a new device?</summary><p>Use the email on your plan and the last 4 digits of the card it bills. You can update your card, see invoices or cancel from Billing.</p></details>
-    <details><summary>How do I pay and cancel?</summary><p>Plans are billed monthly through Stripe. Cancel anytime from Billing after you sign in. Your plan runs to the end of the month you paid for.</p></details>
+    <details><summary>How do I sign in on a new device?</summary><p>Use the email on your plan and your order code (it starts with KL-). If you paid on Stripe, use the last 4 digits of that card instead.</p></details>
+    <details><summary>How do I pay and cancel?</summary><p>Pick Cash App, Zelle or card when you choose a plan. Each payment covers one month, and your plan turns on once we match it to your order code. To stop, skip the next payment. Your plan runs to the end of the month you paid for.</p></details>
     <details><summary>Who owns the clips?</summary><p>You are responsible for the rights to any stream you submit. Klipit is not affiliated with Rockstar Games or Take-Two.</p></details>
     <details><summary>Something is not working. Who do I contact?</summary><p>Reach us at <a href="https://hsw365.net">hsw365.net</a>. Include the email on your plan and the stream link.</p></details>
   </div>
@@ -161,10 +162,10 @@
   <button class="x" type="button" data-close aria-label="Close">&times;</button>
   <p class="k">Welcome back</p>
   <h3>Sign in</h3>
-  <p class="mp" id="auth-note">Use the email on your plan and the last 4 digits of the card it bills.</p>
+  <p class="mp" id="auth-note">Use the email on your plan and your order code (it starts with KL-). If you paid on Stripe, use the last 4 digits of that card.</p>
   <form id="signin" novalidate>
     <label class="field"><span>Email on your plan</span><input id="si-email" type="email" autocomplete="email" placeholder="you@email.com" required></label>
-    <label class="field"><span>Last 4 of your card</span><input id="si-proof" type="password" inputmode="numeric" autocomplete="off" placeholder="4242" maxlength="64" required></label>
+    <label class="field"><span>Order code</span><input id="si-proof" type="password" autocomplete="off" placeholder="KL-XXXXXX" maxlength="64" required></label>
     <button class="btn btn-sun" type="submit">Sign in</button>
     <p class="form-msg" id="si-msg" role="alert"></p>
   </form>
@@ -175,16 +176,28 @@
   <button class="x" type="button" data-close aria-label="Close">&times;</button>
   <p class="k" id="buy-plan">Plan</p>
   <h3>Start clipping</h3>
-  <p class="mp">This email is your login. Next you pay securely on Stripe, then you land back here signed in.</p>
+  <p class="mp" id="buy-note">This email is your login. Pay by Cash App, Zelle or card.</p>
   <div class="pick" id="buy-pick" role="radiogroup" aria-label="Plan"></div>
   <form id="buy-form" novalidate>
+    <div class="pick pay-pick" id="buy-method" role="radiogroup" aria-label="How you pay"></div>
     <label class="field"><span>Email</span><input id="buy-email" type="email" autocomplete="email" placeholder="you@email.com" required></label>
-    <button class="btn btn-sun" type="submit">Continue to secure checkout</button>
+    <label class="field" id="buy-handle-f"><span id="buy-handle-l">Your $cashtag</span><input id="buy-handle" type="text" autocomplete="off" placeholder="$yourcashtag" maxlength="60"></label>
+    <button class="btn btn-sun" type="submit" id="buy-go">Continue</button>
     <p class="form-msg" id="buy-msg" role="alert"></p>
   </form>
+  <div id="buy-pay" hidden>
+    <p class="mp" id="pay-what"></p>
+    <div class="paybox">
+      <p id="pay-to"></p>
+      <p id="pay-note">Put <b id="pay-code"></b> in the payment note.</p>
+      <a class="btn btn-sun" id="pay-open" target="_blank" rel="noopener" hidden>Open Cash App</a>
+    </div>
+    <p class="mp">Keep your order code. It is your sign-in code on any device. Your plan turns on as soon as we match your payment, usually the same day.</p>
+    <button class="btn btn-ghost" type="button" data-close>Done</button>
+  </div>
 </dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/app.js?v=6"></script>
+<script type="module" src="/app.js?v=7"></script>
 <script src="owner-login.js?v=2" defer></script>
 <script src="https://hsw365.github.io/iRUN/join/hsw-affiliate.js" defer></script>
 </body>
