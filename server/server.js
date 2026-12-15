@@ -141,7 +141,7 @@ app.post("/api/auth/checkout", async (req, res) => {
   }
 });
 
-// New device: email + last 4 digits of the card on the plan (or the owner key for HSW365 accounts).
+// New device: email + last 4 digits of the card on the plan. HSW365 owner accounts sign in with the owner PIN only.
 app.post("/api/auth/signin", async (req, res) => {
   try {
     const email = String(req.body?.email || "").trim().toLowerCase();
@@ -158,7 +158,7 @@ app.post("/api/auth/signin", async (req, res) => {
     const sub = await getSubscriberByEmail(email);
     if (!sub || isP2P(sub)) return nope();
     if (isComp(sub)) {
-      if (!safeEqual(proof, process.env.OWNER_KEY)) return nope();
+      return res.status(401).json({ error: "This account signs in with the owner PIN. Tap Owner PIN." });
     } else {
       const last4 = await cardLast4(sub.stripe_customer_id);
       if (!/^\d{4}$/.test(proof) || !last4.includes(proof)) return nope();
