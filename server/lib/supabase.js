@@ -148,6 +148,18 @@ export async function createJob({ email, tier, sourceUrl }) {
   return data;
 }
 
+// Auto-watch: has this exact VOD already been clipped for this account?
+export async function findJobBySource(email, sourceUrl) {
+  const { data, error } = await supaClient()
+    .from("klipit_jobs")
+    .select("id,status")
+    .eq("email", email.toLowerCase())
+    .eq("source_url", sourceUrl)
+    .limit(1);
+  if (error) throw error;
+  return data?.[0] || null;
+}
+
 export async function updateJob(id, patch) {
   const { data, error } = await supaClient()
     .from("klipit_jobs")

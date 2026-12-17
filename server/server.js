@@ -13,6 +13,7 @@ import { issueToken, requireAuth, limited, safeEqual } from "./lib/auth.js";
 import { normalizeSource } from "../public/links.js";
 import { startAutopost, autopostState, tick as autopostTick } from "./lib/autopost.js";
 import { platformStatus, makeCopy } from "./lib/publish.js";
+import { startWatch, watchState, watchTick } from "./lib/watch.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -48,6 +49,7 @@ app.get("/api/health", (_req, res) => {
     supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     queue: queue.length,
     autopost: { platforms: platformStatus(), ...autopostState() },
+    watch: watchState(),
   });
 });
 
@@ -356,7 +358,8 @@ async function pump() {
     await fs.rm(work, { recursive: true, force: true }).catch(() => {});
     await updateJob(id, { status: "done", progress: `${results.length} clips ready`, clips: results, source_title: title?.slice(0, 200) });
     // HSW365 owner jobs post themselves to every connected platform (YouTube, FB, IG, X, Reddit).
-    if (OWNER_EMAILS.includes(String(running.email).toLowerCase())) {
+    // Auto-watch jobs (running.hold) stay in the library until the owner posts them.
+    if (!running.hold && OWNER_EMAILS.includes(String(running.email).toLowerCase())) {
       const n = await queueJobForPublish(id).catch((e) => (console.error("[autopost queue]", e.message), 0));
       console.log("[autopost] queued", n, "clips from", id);
     }
@@ -377,9 +380,19 @@ app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["htm
 app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html"), { cacheControl: false, headers: { "Cache-Control": "no-cache" } }));
 
 app.post("/api/autopost/run", ytKey, async (_req, res) => { await autopostTick(); res.json(autopostState()); });
+app.post("/api/watch/run", ytKey, async (_req, res) => res.json(await watchTick(enqueueWatch)));
+
+// Auto-watch hands new broadcasts to the same one-at-a-time queue as pasted links.
+async function enqueueWatch({ email, tier, sourceUrl, hold }) {
+  if (queue.some((q) => q.sourceUrl === sourceUrl) || running?.sourceUrl === sourceUrl) return;
+  const job = await createJob({ email, tier, sourceUrl });
+  queue.push({ id: job.id, email, sourceUrl, tier: getTier(tier), hold });
+  pump();
+}
 
 app.listen(PORT, async () => {
   console.log(`Klipit live on :${PORT}`);
   startAutopost();
+  startWatch(enqueueWatch);
   await failStuckJobs().catch((e) => console.error("[boot]", e.message));
 });

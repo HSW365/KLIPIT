@@ -80,7 +80,7 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
 // Kick: yt-dlp's Kick extractor is blocked from datacenter IPs, but the public API hands out the raw HLS playlist,
 // which ffmpeg/yt-dlp read directly. Accepts a VOD link, a channel link (latest VOD) or a direct playlist link.
 const KICK_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-const isKick = (u) => /^https?:\/\/([a-z0-9-]+\.)*kick\.com\//i.test(u);
+export const isKick = (u) => /^https?:\/\/([a-z0-9-]+\.)*kick\.com\//i.test(u);
 async function kickJson(u) {
   let last;
   for (let i = 0; i < 3; i++) {
@@ -93,7 +93,7 @@ async function kickJson(u) {
   }
   throw new Error(last || "unreachable");
 }
-async function resolveKick(url, onProgress) {
+export async function resolveKick(url, onProgress = () => {}) {
   const uuid = url.match(/\/videos?\/([0-9a-f-]{36})/i)?.[1];
   const slug = url.match(/^https?:\/\/(?:www\.)?kick\.com\/([a-z0-9_-]+)\/?(?:\?.*)?$/i)?.[1];
   try {
@@ -118,7 +118,7 @@ async function resolveKick(url, onProgress) {
 }
 
 // A Twitch channel link (twitch.tv/name) means "their most recent broadcast".
-async function resolveChannel(url, onProgress) {
+export async function resolveChannel(url, onProgress = () => {}) {
   const m = url.match(/^https?:\/\/(?:www\.|m\.)?twitch\.tv\/([a-z0-9_]{3,25})\/?(?:\?.*)?$/i);
   if (!m || ["videos", "directory", "search", "settings"].includes(m[1].toLowerCase())) return url;
   onProgress(`Finding ${m[1]}'s latest broadcast`);
