@@ -4,6 +4,8 @@ import express from "express";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { existsSync, createWriteStream } from "node:fs";
+import os from "node:os";
 
 import { TIERS, getTier } from "./lib/tiers.js";
 import { createCheckoutSession, handleWebhook, confirmCheckout, cardLast4, billingPortal } from "./lib/stripe.js";
@@ -274,6 +276,84 @@ app.get("/api/job/:id", requireAuth, async (req, res) => {
   }
 });
 
+// ---- video file uploads: for streams Klipit can't open by link (YouTube often blocks servers) ----
+// The browser sends the file in chunks straight to this server's disk, then Klipit clips it like any link.
+const UPLOAD_DIR = path.join(existsSync("/data") ? "/data" : os.tmpdir(), "uploads");
+const UPLOAD_MAX = 15 * 1024 ** 3; // 15 GB (the disk also holds clip work)
+const uploads = new Map(); // id -> { email, dir, file, name, size, received, at }
+const safeName = (s) => String(s || "stream").replace(/\.[a-z0-9]{2,4}$/i, "").replace(/[^\w .-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "stream";
+const busyClipping = (email) => queue.some((q) => q.email === email) || running?.email === email;
+
+async function sweepUploads() {
+  const cutoff = Date.now() - 24 * 3600e3;
+  for (const [id, u] of uploads) if (u.at < cutoff) { uploads.delete(id); await fs.rm(u.dir, { recursive: true, force: true }).catch(() => {}); }
+  // folders left over from a restart (no job and no upload holds them)
+  const held = new Set([...uploads.values()].map((u) => u.dir).concat(queue.map((q) => q.uploadDir), running?.uploadDir).filter(Boolean));
+  for (const d of await fs.readdir(UPLOAD_DIR).catch(() => [])) {
+    const full = path.join(UPLOAD_DIR, d);
+    if (!held.has(full)) await fs.rm(full, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+app.post("/api/upload/start", requireAuth, async (req, res) => {
+  try {
+    const size = Number(req.body?.size);
+    if (!Number.isSafeInteger(size) || size < 1024 * 1024) return res.status(400).json({ error: "Pick the stream's video file (MP4 or MOV)." });
+    if (size > UPLOAD_MAX) return res.status(400).json({ error: "That file is over 15 GB. Trim the stream or export it at 720p and try again." });
+    const sub = await getSubscriberByEmail(req.email);
+    if (!sub) return res.status(402).json({ error: "Your plan is not active. Pick a plan to keep clipping." });
+    if (busyClipping(req.email)) return res.status(409).json({ error: "You already have a stream being clipped. Upload this one when it is done." });
+    for (const [oid, u] of uploads) if (u.email === req.email) { uploads.delete(oid); await fs.rm(u.dir, { recursive: true, force: true }).catch(() => {}); }
+    const id = crypto.randomUUID();
+    const dir = path.join(UPLOAD_DIR, id);
+    await fs.mkdir(dir, { recursive: true });
+    const name = safeName(req.body?.name);
+    const file = path.join(dir, `${name}.mp4`);
+    await fs.writeFile(file, "");
+    uploads.set(id, { email: req.email, dir, file, name, size, received: 0, at: Date.now() });
+    res.json({ id, chunk: 16 * 1024 * 1024 });
+  } catch (e) {
+    console.error("[upload start]", e.message);
+    res.status(500).json({ error: "Could not start the upload. Try again." });
+  }
+});
+
+app.put("/api/upload/:id", requireAuth, express.raw({ type: "application/octet-stream", limit: "40mb" }), async (req, res) => {
+  const u = uploads.get(req.params.id);
+  if (!u || u.email !== req.email) return res.status(404).json({ error: "That upload ended. Pick the file again." });
+  const offset = Number(req.query.offset);
+  if (offset !== u.received) return res.status(409).json({ received: u.received });
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  if (!buf.length || u.received + buf.length > u.size) return res.status(400).json({ error: "Upload got out of step. Pick the file again." });
+  try {
+    await fs.appendFile(u.file, buf);
+    u.received += buf.length; u.at = Date.now();
+    res.json({ received: u.received });
+  } catch (e) {
+    console.error("[upload chunk]", e.message);
+    res.status(500).json({ error: "The server could not save that part. Try again." });
+  }
+});
+
+app.post("/api/upload/:id/finish", requireAuth, async (req, res) => {
+  const u = uploads.get(req.params.id);
+  if (!u || u.email !== req.email) return res.status(404).json({ error: "That upload ended. Pick the file again." });
+  if (u.received !== u.size) return res.status(409).json({ received: u.received });
+  try {
+    const sub = await getSubscriberByEmail(req.email);
+    if (!sub) return res.status(402).json({ error: "Your plan is not active. Pick a plan to keep clipping." });
+    if (busyClipping(req.email)) return res.status(409).json({ error: "You already have a stream being clipped. Upload this one when it is done." });
+    uploads.delete(req.params.id);
+    const job = await createJob({ email: req.email, tier: sub.tier, sourceUrl: `upload:${u.name}` });
+    queue.push({ id: job.id, email: req.email, sourceUrl: "file://" + encodeURI(u.file), uploadDir: u.dir, tier: getTier(sub.tier) });
+    pump();
+    res.json({ jobId: job.id, position: queuePos(job.id) });
+  } catch (e) {
+    console.error("[upload finish]", e.message);
+    res.status(500).json({ error: "Could not start clipping that file. Try again." });
+  }
+});
+
 // ---- YouTube channel: users opt in per clip; the HSW365 PC uploads the queue ----
 
 app.post("/api/yt/submit", requireAuth, async (req, res) => {
@@ -368,6 +448,7 @@ async function pump() {
     const msg = e instanceof ClipError ? e.message : "Something went wrong while clipping. Paste the link again, and if it keeps failing visit hsw365.net.";
     await updateJob(id, { status: "failed", error: msg }).catch(() => {});
   } finally {
+    if (running?.uploadDir) await fs.rm(running.uploadDir, { recursive: true, force: true }).catch(() => {});
     running = null;
     setImmediate(pump);
   }
@@ -395,4 +476,7 @@ app.listen(PORT, async () => {
   startAutopost();
   startWatch(enqueueWatch);
   await failStuckJobs().catch((e) => console.error("[boot]", e.message));
+  await fs.mkdir(UPLOAD_DIR, { recursive: true }).catch(() => {});
+  sweepUploads().catch(() => {});
+  setInterval(() => sweepUploads().catch(() => {}), 3600e3).unref?.();
 });

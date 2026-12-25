@@ -90,6 +90,9 @@ h3{font-size:clamp(26px,2.4vw,34px)}
 .chip.on i{background:var(--c);box-shadow:0 0 10px var(--c)}
 .say{display:inline-block;min-height:1.6em;margin-top:14px;padding:6px 14px;border-radius:999px;background:rgba(8,3,26,.6);font:400 15px var(--mono);color:#ffd7ea}
 .say.err{color:#ffb3b3}.say.ok{color:var(--cyan)}
+.up-line{margin-top:12px;font:400 14px var(--mono);color:#b9a9df}
+.up-btn{background:none;border:0;padding:0;font:inherit;color:var(--cyan);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.up-btn:disabled{opacity:.5;cursor:wait}
 
 /* example strip */
 .ex{margin-top:-120px;position:relative;z-index:3}
