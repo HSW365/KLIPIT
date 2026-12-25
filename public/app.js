@@ -113,6 +113,49 @@ async function startClip(sourceUrl) {
   } finally { busy(go, false); }
 }
 
+// ---------- upload a video file (for links Klipit's server can't open) ----------
+const upBtn = $("#upbtn"), upFile = $("#upfile");
+upBtn?.addEventListener("click", () => {
+  if (!(token && me)) return openAuth("Sign in, then upload the stream's video file.");
+  if (!me.plan) { toast("Pick a plan to start clipping."); return $("#pricing").scrollIntoView(); }
+  upFile.value = ""; upFile.click();
+});
+upFile?.addEventListener("change", () => { const f = upFile.files?.[0]; if (f) uploadVideo(f); });
+
+async function uploadVideo(file) {
+  const mb = (n) => (n / 1048576).toFixed(0);
+  upBtn.disabled = true;
+  const leave = (e) => { e.preventDefault(); e.returnValue = ""; };
+  window.addEventListener("beforeunload", leave);
+  try {
+    setSay(`Getting ready to upload ${file.name}`, "ok");
+    const { id, chunk } = await api("/api/upload/start", { method: "POST", body: { name: file.name, size: file.size } });
+    let sent = 0, fails = 0;
+    while (sent < file.size) {
+      const part = file.slice(sent, Math.min(file.size, sent + chunk));
+      let res;
+      try {
+        res = await fetch(`/api/upload/${id}?offset=${sent}`, { method: "PUT", headers: { "Content-Type": "application/octet-stream", Authorization: `Bearer ${token}` }, body: part });
+      } catch { res = null; }
+      const data = res ? await res.json().catch(() => ({})) : {};
+      if (res && (res.ok || res.status === 409) && Number.isFinite(data.received)) { sent = data.received; fails = 0; }
+      else if (res && res.status !== 500 && res.status < 502) throw new Error(data.error || "The upload stopped. Pick the file again.");
+      else if (++fails > 5) throw new Error("The upload keeps dropping. Check your internet and pick the file again.");
+      else { await new Promise((r) => setTimeout(r, 2000 * fails)); continue; }
+      setSay(`Uploading ${file.name}: ${Math.floor((sent / file.size) * 100)}% (${mb(sent)} of ${mb(file.size)} MB). Keep this page open.`, "ok");
+    }
+    await api(`/api/upload/${id}/finish`, { method: "POST" });
+    setSay("Upload done. Klipit is clipping it now. Watch your clips below, or leave and come back.", "ok");
+    await loadMe();
+    $("#library").scrollIntoView();
+  } catch (err) {
+    setSay(err.message, "err");
+  } finally {
+    upBtn.disabled = false;
+    window.removeEventListener("beforeunload", leave);
+  }
+}
+
 // ---------- plans + checkout ----------
 let tiers = [], buyTier = null;
 (async function loadTiers() {
@@ -321,7 +364,7 @@ function renderJobs(jobs) {
 const sig = (j) => [j.status, j.progress, j.error, j.position, (j.clips || []).length, j.source_title].join("|");
 
 function jobCard(j) {
-  const title = j.source_title || j.source_url.replace(/^https?:\/\/(www\.)?/, "");
+  const title = j.source_title || j.source_url.replace(/^upload:/, "Uploaded: ").replace(/^https?:\/\/(www\.)?/, "");
   const live = j.status === "queued" || j.status === "processing";
   const label = { done: "Ready", failed: "Failed", processing: "Working", queued: "In line" }[j.status] || j.status;
   let body = "";

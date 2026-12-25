@@ -23,6 +23,10 @@ if (process.env.YT_COOKIES) {
 
 export class ClipError extends Error {}
 
+// Uploaded video files arrive as file:// paths on the server's disk.
+const isFile = (u) => typeof u === "string" && u.startsWith("file://");
+const filePath = (u) => decodeURIComponent(u.slice("file://".length));
+
 // tier: { clipsPerStream, maxMinutes, resolution, watermark, captions }
 export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip = async () => {}) {
   await fs.mkdir(WORK_ROOT, { recursive: true });
@@ -35,14 +39,14 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
       const k = await resolveKick(sourceUrl, onProgress);
       sourceUrl = k.url; kickTitle = k.title;
     }
-    const info = await probe(sourceUrl);
+    const info = isFile(sourceUrl) ? await probeFile(filePath(sourceUrl)) : await probe(sourceUrl);
     if (kickTitle) info.title = kickTitle;
     if (info.isLive) throw new ClipError("That stream is still live. Paste the link again once it ends and the VOD is up.");
     const window = Math.min(tier.maxMinutes * 60, info.duration || tier.maxMinutes * 60);
 
     let picks = [];
     onProgress("Checking for captions");
-    const transcript = await fetchTranscript(sourceUrl, work);
+    const transcript = isFile(sourceUrl) ? [] : await fetchTranscript(sourceUrl, work);
     if (transcript.length > 20) {
       onProgress("Finding the best moments");
       picks = await pickHighlights(transcript, tier.clipsPerStream, window).catch((e) => {
@@ -147,10 +151,17 @@ async function probe(url) {
   } catch (e) {
     const msg = String(e.stderr || e.message).split("\n").filter((l) => /ERROR/.test(l)).pop() || firstLine(e.stderr || e.message);
     console.error("[probe]", url, msg);
-    if (/sign in|bot/i.test(msg)) throw new ClipError("YouTube blocked the request for this video. Paste the Twitch VOD of the same stream instead.");
+    if (/sign in|bot|isn.t available|video unavailable/i.test(msg) && /youtu/i.test(url))
+      throw new ClipError("YouTube blocked Klipit from opening this video. Download it (YouTube Studio > Content > Download) and tap Upload the video file.");
     if (/unsupported url/i.test(msg)) throw new ClipError("That link is not a YouTube or Twitch video.");
     throw new ClipError(`Could not open that link. ${msg.replace(/^ERROR:\s*/, "")}`);
   }
+}
+
+async function probeFile(file) {
+  const dur = await seconds(file);
+  if (!(dur > 30)) throw new ClipError("That file is not a video Klipit can read, or it is shorter than 30 seconds. Upload an MP4 or MOV of the stream.");
+  return { title: path.basename(file).replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim() || "Stream", duration: dur, isLive: false };
 }
 
 async function fetchTranscript(url, work) {
@@ -168,8 +179,12 @@ async function fetchTranscript(url, work) {
 // windows locally, then let Claude pick and title the best ones.
 async function audioHighlights(url, windowSec, count, work, onProgress) {
   onProgress("Listening to the stream");
-  const { stdout: audioUrl } = await run("yt-dlp", [...YTDLP, "-f", "bestaudio/worst", "-g", url], { timeout: 90e3 });
-  const src = audioUrl.trim().split("\n")[0];
+  let src;
+  if (isFile(url)) src = filePath(url);
+  else {
+    const { stdout: audioUrl } = await run("yt-dlp", [...YTDLP, "-f", "bestaudio/worst", "-g", url], { timeout: 90e3 });
+    src = audioUrl.trim().split("\n")[0];
+  }
   const local = path.join(work, "audio.ogg");
   const rms = await loudnessPerSecond(src, windowSec, local, (s) => onProgress(`Listening to the stream (${Math.min(99, Math.round((s / windowSec) * 100))}%)`));
   if (rms.length < 30) return [];
@@ -259,6 +274,7 @@ function parseVtt(raw) {
 
 // Direct stream URLs (video, plus audio when separate), resolved once per job.
 async function mediaUrls(url, res) {
+  if (isFile(url)) return { urls: [filePath(url)], page: null, format: null };
   const { stdout } = await run("yt-dlp", [...YTDLP, "-f", `bv*[height<=${res}]+ba/b[height<=${res}]/b`, "-g", url], { timeout: 120e3 });
   const urls = stdout.trim().split("\n").filter((l) => /^https?:/.test(l));
   if (!urls.length) throw new ClipError("Could not open the video for that link.");
@@ -270,7 +286,7 @@ async function renderClip(media, pick, tier, work, i) {
   const dur = pick.end - pick.start;
   // A: fetch only the stream pieces that cover the moment (HLS), or read it directly (progressive video)
   try {
-    const hls = media.urls[0].includes(".m3u8") || media.urls[0].includes("m3u8");
+    const hls = media.page !== null && media.urls[0].includes("m3u8");
     let inputs;
     if (hls && media.urls.length === 1) {
       const { file, offset } = await hlsCut(media.urls[0], pick.start, dur, path.join(work, `hls_${i}.ts`));
@@ -285,6 +301,7 @@ async function renderClip(media, pick, tier, work, i) {
   } catch (e) {
     console.error(`[clipper] clip ${i} direct read failed:`, lastLine(e.stderr || e.message));
   }
+  if (!media.page) throw new Error("could not cut this moment from the uploaded file");
   // B: download the section, then encode from disk
   const raw = path.join(work, `seg_${i}.mp4`);
   const pad = 3;
