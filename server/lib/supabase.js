@@ -114,6 +114,20 @@ export async function latestOrder(email) {
   return data;
 }
 
+// Has anyone used this email yet? Ordering without being signed in only works for a new email.
+export async function emailInUse(email) {
+  const e = String(email).toLowerCase().trim();
+  if (OWNER_EMAILS.includes(e)) return true;
+  const db = supaClient();
+  const found = await Promise.all([
+    db.from("klipit_subscribers").select("id").eq("email", e).limit(1),
+    db.from("klipit_orders").select("id").eq("email", e).neq("status", "rejected").limit(1),
+    db.from("klipit_jobs").select("id").eq("email", e).limit(1),
+  ]);
+  for (const r of found) if (r.error) throw r.error;
+  return found.some((r) => r.data?.length);
+}
+
 export async function reviewOrder(id, status, by) {
   const { data, error } = await supaClient()
     .from("klipit_orders")
@@ -182,13 +196,23 @@ export async function listJobs(email, limit = 25) {
   return data || [];
 }
 
+export const RETRY_MARK = "Starting again after a restart";
+// Returns link jobs that a restart cut off before any clip was made, so the server can run them once more.
 export async function failStuckJobs() {
+  const again = [];
   const db = supaClient();
-  const { data, error } = await db.from("klipit_jobs").select("id, clips").in("status", ["queued", "processing"]);
+  const { data, error } = await db.from("klipit_jobs").select("id, clips, email, tier, source_url, progress, created_at").in("status", ["queued", "processing"]);
   if (error) throw error;
   const now = new Date().toISOString();
   for (const j of data || []) {
     const n = Array.isArray(j.clips) ? j.clips.length : 0;
+    const fresh = Date.now() - new Date(j.created_at).getTime() < 24 * 3600e3;
+    if (!n && fresh && j.email && !j.source_url.startsWith("upload:") && j.progress !== RETRY_MARK && !again.some((a) => a.source_url === j.source_url && a.email === j.email)) {
+      const { error: e1 } = await db.from("klipit_jobs").update({ status: "queued", progress: RETRY_MARK, updated_at: now }).eq("id", j.id);
+      if (e1) throw e1;
+      again.push(j);
+      continue;
+    }
     // A restart should never hide clips that were already cut: keep them and mark the job done.
     const patch = n > 0
       ? { status: "done", progress: `Stopped early after ${n} clips`, error: null, updated_at: now }
@@ -196,6 +220,7 @@ export async function failStuckJobs() {
     const { error: e2 } = await db.from("klipit_jobs").update(patch).eq("id", j.id);
     if (e2) throw e2;
   }
+  return again;
 }
 
 export async function getJob(id) {

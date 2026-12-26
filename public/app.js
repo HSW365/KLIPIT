@@ -53,7 +53,7 @@ const closeDialog = (d) => { if (d.close) d.close(); else d.removeAttribute("ope
 $$("dialog").forEach((d) => d.addEventListener("click", (e) => { if (e.target === d || e.target.closest("[data-close]")) closeDialog(d); }));
 $$("[data-open=auth]").forEach((b) => b.addEventListener("click", () => openAuth()));
 function openAuth(note) {
-  $("#auth-note").textContent = note || "Use the email on your plan and the last 4 digits of the card it bills.";
+  $("#auth-note").textContent = note || "Use the email on your plan and your order code. It starts with KL-.";
   msg($("#si-msg"), "");
   openDialog($("#auth"));
   setTimeout(() => $("#si-email").focus(), 60);
@@ -91,13 +91,18 @@ $("#paste").addEventListener("submit", async (e) => {
   if (!url.value.trim()) { url.focus(); return setSay("Paste a stream link first.", "err"); }
   if (!r.ok) return setSay(r.error, "err");
   if (!(token && me)) {
-    lsSet(PEND, r.url, sessionStorage);
-    setSay("Sign in or pick a plan and Klipit starts on this link.", "ok");
-    return openAuth("Sign in and Klipit starts clipping your link right away.");
+    lsSet(PEND, r.url);
+    setSay("Your link is saved. Pick a plan and Klipit starts on it.", "ok");
+    return pickPlan();
   }
-  if (!me.plan) { lsSet(PEND, r.url, sessionStorage); toast("Pick a plan to start clipping. Your link is saved."); return $("#pricing").scrollIntoView(); }
+  if (!me.plan) { lsSet(PEND, r.url); return pickPlan(); }
   await startClip(r.url);
 });
+
+// Straight to the plans, never a sign-in box a new visitor has no code for.
+function pickPlan() {
+  if (tiers.length) openBuy("pro"); else $("#pricing").scrollIntoView();
+}
 
 async function startClip(sourceUrl) {
   const go = $("#go");
@@ -212,12 +217,14 @@ function paintBuy() {
 function openBuy(key) {
   buyTier = key; paintBuy(); msg($("#buy-msg"), "");
   $("#buy-form").hidden = false; $("#buy-pay").hidden = true; $("#buy-pick").hidden = false; $("#buy-note").hidden = false;
+  $("#buy-note").textContent = lsGet(PEND) ? "Your stream link is saved. Open Klipit here once your plan is on and it starts." : "This email is your login. Pay by Cash App, Zelle or card.";
   if (me?.email) $("#buy-email").value = me.email;
   openDialog($("#buy"));
   setTimeout(() => $("#buy-email").focus(), 60);
 }
 function showPay(o, pay) {
   $("#buy-form").hidden = true; $("#buy-pick").hidden = true; $("#buy-note").hidden = true; $("#buy-pay").hidden = false;
+  $("#pay-note").innerHTML = o.method === "store" ? 'Your order code is <b id="pay-code"></b>. It is already attached to the checkout.' : 'Put <b id="pay-code"></b> in the payment note.';
   $("#pay-code").textContent = o.code;
   const open = $("#pay-open");
   if (o.method === "cashapp") {
@@ -234,6 +241,7 @@ function showPay(o, pay) {
     open.textContent = "Open card checkout"; open.href = pay.url; open.hidden = false;
   }
 }
+$("#buy-signin").addEventListener("click", () => { closeDialog($("#buy")); openAuth(); });
 $("#buy-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = $("#buy-email").value.trim();
@@ -314,11 +322,11 @@ $("#billing").addEventListener("click", async (e) => {
 
 // A link pasted before sign-in is saved, then started once the person is in.
 function resumePending() {
-  const p = lsGet(PEND, sessionStorage);
-  if (!p || !(token && me)) return;
-  lsDel(PEND, sessionStorage);
+  const p = lsGet(PEND);
+  if (!p || !(token && me) || (!me.plan && me.order)) return; // payment still being matched: keep the link for later
+  lsDel(PEND);
   url.value = p; detect();
-  if (me.plan) startClip(p); else { toast("Pick a plan to start. Your link is saved."); $("#pricing").scrollIntoView(); lsSet(PEND, p, sessionStorage); }
+  if (me.plan) startClip(p); else { toast("Pick a plan to start. Your link is saved."); $("#pricing").scrollIntoView(); lsSet(PEND, p); }
 }
 
 // ---------- account + library ----------

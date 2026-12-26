@@ -241,3 +241,5 @@ body .hswo-tab{top:calc(14px + env(safe-area-inset-top))}
 .owner-orders .oo{border:1px solid var(--line2);border-radius:12px;padding:12px 14px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between}
 .owner-orders .oo span{color:var(--mut);font-size:13px}
 .owner-orders .oo div:last-child{display:flex;gap:8px}
+
+.linkbtn{min-height:44px;padding:0 4px;background:none;border:0;color:var(--text);text-decoration:underline;cursor:pointer}

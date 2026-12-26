@@ -9,9 +9,9 @@ import os from "node:os";
 
 import { TIERS, getTier } from "./lib/tiers.js";
 import { createCheckoutSession, handleWebhook, confirmCheckout, cardLast4, billingPortal } from "./lib/stripe.js";
-import { getSubscriberByEmail, isComp, isP2P, createOrder, listOrders, findOrderByCode, latestOrder, reviewOrder, activateP2P, createJob, updateJob, getJob, listJobs, failStuckJobs, uploadClip, setClipYt, listYtQueue, queueJobForPublish, OWNER_EMAILS } from "./lib/supabase.js";
+import { getSubscriberByEmail, isComp, isP2P, createOrder, listOrders, findOrderByCode, latestOrder, reviewOrder, activateP2P, emailInUse, createJob, updateJob, getJob, listJobs, failStuckJobs, RETRY_MARK, uploadClip, setClipYt, listYtQueue, queueJobForPublish, OWNER_EMAILS } from "./lib/supabase.js";
 import { clipStream, ClipError } from "./lib/clipper.js";
-import { issueToken, requireAuth, limited, safeEqual } from "./lib/auth.js";
+import { issueToken, readToken, requireAuth, limited, safeEqual } from "./lib/auth.js";
 import { normalizeSource } from "../public/links.js";
 import { startAutopost, autopostState, tick as autopostTick } from "./lib/autopost.js";
 import { platformStatus, makeCopy } from "./lib/publish.js";
@@ -69,8 +69,8 @@ const PAY = {
   payee: process.env.KLIPIT_PAYEE || "HSW365 Media LLC",
 };
 // Card, Apple Pay and PayPal through the hsw365.net store, for plans that have a store listing at the same price.
-// Klipit's store listing is one $20 variant, which matches Pro only.
-const STORE_VARIANT = { pro: "47929079169185" };
+// Klipit's store listing has one variant per plan: $10, $20, $40.
+const STORE_VARIANT = { starter: "50442100834465", pro: "47929079169185", elite: "50442100867233" };
 const storeUrl = (tier, email, code) =>
   `https://hsw365.net/cart/${STORE_VARIANT[tier]}:1?checkout[email]=${encodeURIComponent(email)}&attributes[klipit_order]=${encodeURIComponent(code)}`;
 
@@ -98,6 +98,9 @@ app.post("/api/order", async (req, res) => {
     if (method !== "store" && handle.length < 2) return res.status(400).json({ error: method === "cashapp" ? "Add your $cashtag so we can match your payment." : "Add the name on your Zelle account so we can match your payment." });
     if (method === "cashapp" && !handle.startsWith("$")) handle = "$" + handle;
     if (limited(`ord:${req.ip}`, 10, 60 * 60e3)) return res.status(429).json({ error: "Too many orders from here. Try again in an hour." });
+    // An email that already has an account has to be signed in to order on it.
+    const bearer = readToken(String(req.headers.authorization || "").replace(/^Bearer /, ""));
+    if (bearer !== email && (await emailInUse(email))) return res.status(409).json({ error: "That email already has a Klipit account. Sign in first, then pick your plan." });
     const amountCents = Math.round(TIERS[tier].priceUsd * 100);
     const order = await createOrder({ email, tier, method, amountCents, payerHandle: handle, code: newCode() });
     const dollars = (amountCents / 100).toFixed(amountCents % 100 ? 2 : 0);
@@ -422,12 +425,12 @@ const queuePos = (id) => (running?.id === id ? 0 : queue.findIndex((q) => q.id =
 async function pump() {
   if (running || !queue.length) return;
   running = queue.shift();
-  const { id, sourceUrl, tier } = running;
+  const { id, sourceUrl, tier, retry } = running;
   try {
-    await updateJob(id, { status: "processing", progress: "Starting" });
+    await updateJob(id, { status: "processing", progress: retry ? RETRY_MARK : "Starting" });
     const results = [];
     const { work, title } = await clipStream(sourceUrl, tier,
-      (msg) => updateJob(id, { progress: msg }).catch(() => {}),
+      (msg) => updateJob(id, retry ? { status: "processing" } : { progress: msg }).catch(() => {}),
       async (c, i) => {
         // each clip goes live in the library as soon as it is cut
         const url = await uploadClip(c.file, `${id}/${String(i + 1).padStart(2, "0")}-${slug(c.title)}.mp4`);
@@ -475,7 +478,9 @@ app.listen(PORT, async () => {
   console.log(`Klipit live on :${PORT}`);
   startAutopost();
   startWatch(enqueueWatch);
-  await failStuckJobs().catch((e) => console.error("[boot]", e.message));
+  const again = await failStuckJobs().catch((e) => (console.error("[boot]", e.message), []));
+  for (const j of again) if (getTier(j.tier)) queue.push({ id: j.id, email: j.email, sourceUrl: j.source_url, tier: getTier(j.tier), retry: true, hold: OWNER_EMAILS.includes(j.email) });
+  pump();
   await fs.mkdir(UPLOAD_DIR, { recursive: true }).catch(() => {});
   sweepUploads().catch(() => {});
   setInterval(() => sweepUploads().catch(() => {}), 3600e3).unref?.();
