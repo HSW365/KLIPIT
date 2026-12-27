@@ -34,7 +34,8 @@ export async function makeCopy(clip, job) {
   }
   title ||= `${streamer || "Stream"} ${gta ? "GTA 6 " : ""}moment`;
   const tags = [...(gta ? ["#GTA6"] : []), ...(streamer ? ["#" + streamer.replace(/[^a-z0-9]/gi, "")] : []), "#Shorts", "#Klipit"];
-  const credit = streamer ? `Credit: ${streamer} live on Twitch, twitch.tv/${streamer.toLowerCase()}\n` : "";
+  const where = clip.creditUrl || (streamer ? `twitch.tv/${streamer.toLowerCase()}` : "");
+  const credit = streamer ? `Credit: ${streamer} live stream${where ? ", " + where : ""}\n` : "";
   const note = `Clipped with Klipit.${gta ? " Not affiliated with Rockstar Games." : ""}`;
   const body = `${hook ? hook + "\n\n" : ""}${credit}${FOOTER}\n${note}\n\n${tags.join(" ")}`;
   return { title: title.slice(0, 95), description: body, short: `${title}\n\n${tags.join(" ")}`.slice(0, 270), tags };
@@ -248,6 +249,8 @@ export async function publishClip(clip, job, done = {}) {
       if (r.ok && r.url) urls[p.id] = r.url;
     } catch (e) {
       console.error(`[publish:${p.id}]`, e.message);
+      // Channel not connected yet: wait for it without using up the clip's tries.
+      if (/not connected/i.test(e.message)) { next[p.id] = { status: "waiting", error: e.message.slice(0, 300), tries: next[p.id]?.tries || 0, at: new Date().toISOString() }; continue; }
       const tries = (next[p.id]?.tries || 0) + 1;
       next[p.id] = { status: tries >= 3 ? "failed" : "retry", error: e.message.slice(0, 300), tries, at: new Date().toISOString() };
     }

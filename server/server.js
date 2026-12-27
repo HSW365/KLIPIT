@@ -445,7 +445,7 @@ async function pump() {
     // HSW365 owner jobs post themselves to every connected platform (YouTube, FB, IG, X, Reddit).
     // Auto-watch jobs (running.hold) stay in the library until the owner posts them.
     if (running.daily) {
-      const n = await queueForYouTube(id, running.streamer).catch((e) => (console.error("[daily queue]", e.message), 0));
+      const n = await queueForYouTube(id, running.streamer, running.creditUrl).catch((e) => (console.error("[daily queue]", e.message), 0));
       console.log("[daily] queued", n, "clips for YouTube from", id);
     } else if (!running.hold && OWNER_EMAILS.includes(String(running.email).toLowerCase())) {
       const n = await queueJobForPublish(id).catch((e) => (console.error("[autopost queue]", e.message), 0));
@@ -473,11 +473,11 @@ app.post("/api/daily/run", ytKey, async (_req, res) => res.json(await dailyTick(
 app.post("/api/watch/run", ytKey, async (_req, res) => res.json(await watchTick(enqueueWatch)));
 
 // Auto-watch hands new broadcasts to the same one-at-a-time queue as pasted links.
-async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer }) {
+async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer, creditUrl }) {
   const same = queue.find((q) => q.sourceUrl === sourceUrl) || (running?.sourceUrl === sourceUrl ? running : null);
-  if (same) { if (daily) Object.assign(same, { daily: true, hold: false, streamer }); return; }
+  if (same) { if (daily) Object.assign(same, { daily: true, hold: false, streamer, creditUrl }); return; }
   const job = await createJob({ email, tier, sourceUrl });
-  queue.push({ id: job.id, email, sourceUrl, tier: getTier(tier), hold, daily, streamer });
+  queue.push({ id: job.id, email, sourceUrl, tier: getTier(tier), hold, daily, streamer, creditUrl });
   pump();
 }
 
