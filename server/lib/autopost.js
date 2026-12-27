@@ -5,8 +5,14 @@ import { publishClip, PLATFORMS } from "./publish.js";
 
 const num = (k, d) => (Number(process.env[k]) > 0 ? Number(process.env[k]) : d);
 const PER_DAY = () => num("AUTOPOST_PER_DAY", 3);
-const GAP_MIN = () => num("AUTOPOST_GAP_MIN", 90);
+const GAP_MIN = () => num("AUTOPOST_GAP_MIN", 240);
 const TICK_MS = 2 * 60e3;
+// Posting window in New York time, "9-19" = 9 AM to 7 PM (morning, noon, early evening with a 4 h gap).
+const inWindow = () => {
+  const [a, b] = String(process.env.AUTOPOST_HOURS || "9-19").split("-").map(Number);
+  const h = Number(new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" }));
+  return !(Number.isFinite(a) && Number.isFinite(b)) || (h >= a && h < b);
+};
 let busy = false;
 let last = { at: null, note: "not run yet" };
 export const autopostState = () => last;
@@ -24,6 +30,7 @@ export async function tick() {
   try {
     const active = PLATFORMS.filter((p) => p.configured());
     if (!active.length) { last = { at: new Date().toISOString(), note: "no platform credentials set" }; return; }
+    if (!inWindow()) { last = { at: new Date().toISOString(), note: "outside posting hours" }; return; }
     const day = await postedSince(new Date(Date.now() - 24 * 3600e3).toISOString());
     if (day.length >= PER_DAY()) { last = { at: new Date().toISOString(), note: `daily limit ${PER_DAY()} reached` }; return; }
     const lastAt = day.at(-1);
@@ -32,7 +39,10 @@ export async function tick() {
     const jobs = await listPubQueue();
     for (const job of jobs) {
       if (job.status !== "done" && !(job.clips || []).length) continue;
-      const i = (job.clips || []).findIndex((c) => c.pub === "queued");
+      // Only clips from the daily picker (they carry the streamer for credit) post on their own,
+      // unless AUTOPOST_ALL=on. Older queued clips of other streamers stay held.
+      const ok = (c) => c.pub === "queued" && (c.streamer || process.env.AUTOPOST_ALL === "on");
+      const i = (job.clips || []).findIndex(ok);
       if (i < 0) continue;
       const clip = job.clips[i];
       const posts = await publishClip(clip, job, clip.posts || {});

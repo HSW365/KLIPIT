@@ -7,13 +7,14 @@ import crypto from "node:crypto";
 const env = (k) => (process.env[k] || "").trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FOOTER =
-  "\n\nWebsite: hsw365.net\nInvestors / business: hsw365media@gmail.com\nSupport the channel: CashApp $hsw365" +
-  "\nClipped with Klipit. Not affiliated with Rockstar Games or the streamer.";
+  "\n\nWebsite: hsw365.net\nInvestors / business: hsw365media@gmail.com\nSupport the channel: CashApp $hsw365";
+const isGta = (job) => /gta|grand theft/i.test(`${job?.source_title || ""}`);
 
 // ---------- copy (title / description / hashtags) ----------
 
 export async function makeCopy(clip, job) {
-  const streamer = streamerFrom(job);
+  const streamer = clip.streamer || streamerFrom(job);
+  const gta = isGta(job);
   let title = clip.title && !/^moment at/i.test(clip.title) ? clip.title : "";
   let hook = clip.caption || "";
   if ((!title || !hook) && env("ANTHROPIC_API_KEY")) {
@@ -22,7 +23,7 @@ export async function makeCopy(clip, job) {
       const r = await a.messages.create({
         model: "claude-sonnet-4-6",
         max_tokens: 300,
-        system: "You write viral titles for GTA 6 stream clips. Return ONLY JSON {\"title\":\"<=70 chars\",\"hook\":\"<=100 chars\"}. No claims you cannot know. One emoji max.",
+        system: (gta ? "You write viral titles for GTA 6 stream clips." : "You write viral titles for live stream clips.") + " Return ONLY JSON {\"title\":\"<=70 chars\",\"hook\":\"<=100 chars\"}. No claims you cannot know. One emoji max.",
         messages: [{ role: "user", content: `Streamer: ${streamer || "unknown"}\nStream title: ${job.source_title || ""}\nClip: ${clip.title || ""} | ${clip.caption || ""}\nWrite a punchy clip title and a hook line.` }],
       });
       const t = r.content.map((b) => (b.type === "text" ? b.text : "")).join("");
@@ -31,9 +32,11 @@ export async function makeCopy(clip, job) {
       hook ||= String(j.hook || "");
     } catch (e) { console.error("[copy]", e.message); }
   }
-  title ||= `${streamer || "Streamer"} GTA 6 moment`;
-  const tags = ["#GTA6", ...(streamer ? ["#" + streamer.replace(/[^a-z0-9]/gi, "")] : []), "#Shorts", "#Klipit"];
-  const body = `${hook ? hook + "\n\n" : ""}${streamer ? `Credit: ${streamer} live stream.\n` : ""}${FOOTER}\n\n${tags.join(" ")}`;
+  title ||= `${streamer || "Stream"} ${gta ? "GTA 6 " : ""}moment`;
+  const tags = [...(gta ? ["#GTA6"] : []), ...(streamer ? ["#" + streamer.replace(/[^a-z0-9]/gi, "")] : []), "#Shorts", "#Klipit"];
+  const credit = streamer ? `Credit: ${streamer} live on Twitch, twitch.tv/${streamer.toLowerCase()}\n` : "";
+  const note = `Clipped with Klipit.${gta ? " Not affiliated with Rockstar Games." : ""}`;
+  const body = `${hook ? hook + "\n\n" : ""}${credit}${FOOTER}\n${note}\n\n${tags.join(" ")}`;
   return { title: title.slice(0, 95), description: body, short: `${title}\n\n${tags.join(" ")}`.slice(0, 270), tags };
 }
 
@@ -47,20 +50,40 @@ function streamerFrom(job) {
 // ---------- YouTube (Data API v3, resumable upload) ----------
 // Note: default API quota is 10,000 units/day and one upload costs 1,600 => about 6 uploads/day.
 
+// YouTube login: env keys, or the channel login already connected in iRun (same Supabase project),
+// picked by YT_ACCOUNT (hsw365media01 | hoodstar365 | easeyourmind). No new Google sign-in.
+const YT_CHANNELS = { hsw365media01: "UCINQ0DRCUbI72e-2N_TlraQ", hoodstar365: "UCTz6a3sFfvLiAVRJzAqZRKw", easeyourmind: "UCQTSSA4zuZmPGbQmlK5yPQA" };
+async function ytCreds() {
+  if (env("YT_CLIENT_ID") && env("YT_CLIENT_SECRET") && env("YT_REFRESH_TOKEN"))
+    return { id: env("YT_CLIENT_ID"), secret: env("YT_CLIENT_SECRET"), refresh: env("YT_REFRESH_TOKEN"), channel: null };
+  const acct = env("YT_ACCOUNT").toLowerCase();
+  if (!YT_CHANNELS[acct]) throw new Error("YT_ACCOUNT is not one of " + Object.keys(YT_CHANNELS).join(", "));
+  const db = (await import("./supabase.js")).supaClient();
+  const { data: set } = await db.from("irun_settings").select("key,value").in("key", ["youtube_client_id", "youtube_client_secret"]);
+  const v = (k) => String(set?.find((r) => r.key === k)?.value || "").replace(/^"|"$/g, "");
+  const { data: tok } = await db.from("irun_tokens").select("refresh_value").eq("name", `ytagent:${acct}`).maybeSingle();
+  if (!tok?.refresh_value) throw new Error(`@${acct} is not connected in iRun's YouTube page`);
+  return { id: v("youtube_client_id"), secret: v("youtube_client_secret"), refresh: tok.refresh_value, channel: YT_CHANNELS[acct] };
+}
 async function ytToken() {
+  const c = await ytCreds();
   const r = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: env("YT_CLIENT_ID"), client_secret: env("YT_CLIENT_SECRET"), refresh_token: env("YT_REFRESH_TOKEN"), grant_type: "refresh_token" }),
+    body: new URLSearchParams({ client_id: c.id, client_secret: c.secret, refresh_token: c.refresh, grant_type: "refresh_token" }),
   });
   const j = await r.json();
   if (!j.access_token) throw new Error("YouTube token: " + (j.error_description || j.error || "failed"));
+  if (c.channel) { // never upload to a channel other than the one chosen
+    const me = await (await fetch("https://www.googleapis.com/youtube/v3/channels?part=id&mine=true", { headers: { Authorization: `Bearer ${j.access_token}` } })).json();
+    if (me?.items?.[0]?.id !== c.channel) throw new Error("connected YouTube login is not the chosen channel");
+  }
   return j.access_token;
 }
 
 const youtube = {
   id: "youtube",
-  configured: () => Boolean(env("YT_CLIENT_ID") && env("YT_CLIENT_SECRET") && env("YT_REFRESH_TOKEN")),
+  configured: () => Boolean((env("YT_CLIENT_ID") && env("YT_CLIENT_SECRET") && env("YT_REFRESH_TOKEN")) || env("YT_ACCOUNT")),
   async post({ videoUrl, copy }) {
     const token = await ytToken();
     const src = await fetch(videoUrl);

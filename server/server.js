@@ -16,6 +16,7 @@ import { normalizeSource } from "../public/links.js";
 import { startAutopost, autopostState, tick as autopostTick } from "./lib/autopost.js";
 import { platformStatus, makeCopy } from "./lib/publish.js";
 import { startWatch, watchState, watchTick } from "./lib/watch.js";
+import { startDaily, dailyState, dailyTick, queueForYouTube } from "./lib/daily.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -52,6 +53,7 @@ app.get("/api/health", (_req, res) => {
     queue: queue.length,
     autopost: { platforms: platformStatus(), ...autopostState() },
     watch: watchState(),
+    daily: dailyState(),
   });
 });
 
@@ -442,7 +444,10 @@ async function pump() {
     await updateJob(id, { status: "done", progress: `${results.length} clips ready`, clips: results, source_title: title?.slice(0, 200) });
     // HSW365 owner jobs post themselves to every connected platform (YouTube, FB, IG, X, Reddit).
     // Auto-watch jobs (running.hold) stay in the library until the owner posts them.
-    if (!running.hold && OWNER_EMAILS.includes(String(running.email).toLowerCase())) {
+    if (running.daily) {
+      const n = await queueForYouTube(id, running.streamer).catch((e) => (console.error("[daily queue]", e.message), 0));
+      console.log("[daily] queued", n, "clips for YouTube from", id);
+    } else if (!running.hold && OWNER_EMAILS.includes(String(running.email).toLowerCase())) {
       const n = await queueJobForPublish(id).catch((e) => (console.error("[autopost queue]", e.message), 0));
       console.log("[autopost] queued", n, "clips from", id);
     }
@@ -464,13 +469,15 @@ app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["htm
 app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html"), { cacheControl: false, headers: { "Cache-Control": "no-cache" } }));
 
 app.post("/api/autopost/run", ytKey, async (_req, res) => { await autopostTick(); res.json(autopostState()); });
+app.post("/api/daily/run", ytKey, async (_req, res) => res.json(await dailyTick(enqueueWatch, true)));
 app.post("/api/watch/run", ytKey, async (_req, res) => res.json(await watchTick(enqueueWatch)));
 
 // Auto-watch hands new broadcasts to the same one-at-a-time queue as pasted links.
-async function enqueueWatch({ email, tier, sourceUrl, hold }) {
-  if (queue.some((q) => q.sourceUrl === sourceUrl) || running?.sourceUrl === sourceUrl) return;
+async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer }) {
+  const same = queue.find((q) => q.sourceUrl === sourceUrl) || (running?.sourceUrl === sourceUrl ? running : null);
+  if (same) { if (daily) Object.assign(same, { daily: true, hold: false, streamer }); return; }
   const job = await createJob({ email, tier, sourceUrl });
-  queue.push({ id: job.id, email, sourceUrl, tier: getTier(tier), hold });
+  queue.push({ id: job.id, email, sourceUrl, tier: getTier(tier), hold, daily, streamer });
   pump();
 }
 
@@ -478,6 +485,7 @@ app.listen(PORT, async () => {
   console.log(`Klipit live on :${PORT}`);
   startAutopost();
   startWatch(enqueueWatch);
+  startDaily(enqueueWatch);
   const again = await failStuckJobs().catch((e) => (console.error("[boot]", e.message), []));
   for (const j of again) if (getTier(j.tier)) queue.push({ id: j.id, email: j.email, sourceUrl: j.source_url, tier: getTier(j.tier), retry: true, hold: OWNER_EMAILS.includes(j.email) });
   pump();
