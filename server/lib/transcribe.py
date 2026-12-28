@@ -6,7 +6,7 @@ from faster_whisper import WhisperModel
 
 MODEL = os.environ.get("WHISPER_MODEL", "tiny.en")
 ROOT = os.environ.get("WHISPER_DIR", "/opt/whisper")
-model = WhisperModel(MODEL, device="cpu", compute_type="int8", download_root=ROOT, cpu_threads=2)
+model = WhisperModel(MODEL, device="cpu", compute_type="int8", download_root=ROOT, cpu_threads=1, num_workers=1)
 out = []
 for f in sys.argv[1:]:
     try:

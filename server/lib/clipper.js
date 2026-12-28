@@ -315,7 +315,9 @@ async function encode(inputs, audioMap, pick, tier, out) {
   if (tier.captions && pick.caption && HAS_FONT) fc += "," + drawtext(pick.caption, "y=h*0.16", Math.round(W / 17), 1, true);
   if (tier.watermark && HAS_FONT) fc += "," + drawtext("KLIPIT", "y=h*0.86", Math.round(W / 26), 0.7, false);
   fc += ",format=yuv420p[v]";
-  await run("ffmpeg", ["-y", "-loglevel", "error", ...inputs, "-filter_complex", fc, "-map", "[v]", "-map", audioMap,
+  // Cap decoder threads too: unset, ffmpeg opens one per host core and a 1080p HLS input alone can pass 512 MB.
+  const capped = inputs.flatMap((a) => (a === "-i" ? ["-threads", "2", "-i"] : [a]));
+  await run("ffmpeg", ["-y", "-loglevel", "error", ...capped, "-filter_complex", fc, "-map", "[v]", "-map", audioMap,
     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads", "2", "-filter_threads", "1", "-x264-params", "rc-lookahead=10", "-c:a", "aac", "-b:a", "160k",
     "-movflags", "+faststart", out], { timeout: 10 * 60e3, maxBuffer: 16 << 20 });
 }
