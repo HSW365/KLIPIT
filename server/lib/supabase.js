@@ -248,11 +248,15 @@ export async function uploadClip(localPath, destName) {
       { timeout: 10 * 60e3, maxBuffer: 16 << 20 });
     await fs.rename(small, localPath);
   }
-  const bytes = await fs.readFile(localPath);
-  const { error } = await supaClient().storage
-    .from("klipit-clips")
-    .upload(destName, bytes, { contentType: "video/mp4", upsert: true });
-  if (error) throw error;
+  // Stream the file instead of holding it in memory (the box has 512 MB).
+  const { createReadStream } = await import("node:fs");
+  const size = (await fs.stat(localPath)).size;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const r = await fetch(`${process.env.SUPABASE_URL}/storage/v1/object/klipit-clips/${destName.split("/").map(encodeURIComponent).join("/")}`, {
+    method: "POST", duplex: "half", body: createReadStream(localPath),
+    headers: { Authorization: `Bearer ${key}`, apikey: key, "Content-Type": "video/mp4", "Content-Length": String(size), "x-upsert": "true" },
+  });
+  if (!r.ok) throw new Error(`clip upload ${r.status} ${(await r.text()).slice(0, 200)}`);
   const { data } = supaClient().storage.from("klipit-clips").getPublicUrl(destName);
   return data.publicUrl;
 }

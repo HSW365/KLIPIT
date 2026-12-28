@@ -55,6 +55,8 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
 
     picks.sort((a, b) => a.start - b.start);
     onProgress("Opening the video");
+    // MAX_RES caps output height for small servers (Render starter = 512 MB): 1080p renders get the box killed.
+    if (Number(process.env.MAX_RES) && tier.resolution > Number(process.env.MAX_RES)) tier = { ...tier, resolution: Number(process.env.MAX_RES) };
     const media = await mediaUrls(sourceUrl, tier.resolution);
     const clips = [];
     for (let i = 0; i < picks.length; i++) {
