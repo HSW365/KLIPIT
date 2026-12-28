@@ -105,10 +105,12 @@ function pickPlan() {
 }
 
 async function startClip(sourceUrl) {
+  const kick = normalizeSource(sourceUrl).platform === "kick";
+  if (kick && !window.confirm("Do you have permission to clip and store this Kick recording, including any music or third-party material?")) return;
   const go = $("#go");
   busy(go, true, "Starting");
   try {
-    await api("/api/clip", { method: "POST", body: { sourceUrl } });
+    await api("/api/clip", { method: "POST", body: { sourceUrl, rightsConfirmed: kick } });
     url.value = ""; $$(".chip").forEach((c) => c.classList.remove("on"));
     setSay("Got it. Klipit is on it. Watch your clips below, or leave and come back.", "ok");
     await loadMe();

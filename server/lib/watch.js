@@ -12,9 +12,9 @@ import { normalizeSource } from "../../public/links.js";
 
 const DEFAULT_CHANNELS = "https://www.twitch.tv/hoodstar365";
 const rawChannels = () => String(process.env.WATCH_CHANNELS || DEFAULT_CHANNELS).split(",").map((s) => s.trim()).filter(Boolean);
-// Kick refuses Klipit's servers today, so Kick links are skipped (the same OBS stream is clipped from Twitch).
-const channels = () => rawChannels().map((s) => normalizeSource(s)).filter((l) => l.ok).map((l) => l.url);
-const skipped = () => rawChannels().filter((s) => !normalizeSource(s).ok);
+// The separate Kick worker handles authorized live capture. This watcher resolves Twitch VODs only.
+const channels = () => rawChannels().map((s) => normalizeSource(s)).filter((l) => l.ok && l.platform === "twitch").map((l) => l.url);
+const skipped = () => rawChannels().filter((s) => normalizeSource(s).platform !== "twitch");
 const email = () => String(process.env.WATCH_EMAIL || OWNER_EMAILS[0]).toLowerCase();
 const everyMin = () => (Number(process.env.WATCH_MIN) >= 5 ? Number(process.env.WATCH_MIN) : 30);
 
@@ -33,7 +33,7 @@ export async function watchTick(enqueue) {
   if (busy || process.env.WATCH === "off") return state;
   busy = true;
   const notes = {};
-  for (const s of skipped()) notes[s] = "skipped: Kick blocks Klipit's servers, so this stream is clipped from Twitch";
+  for (const s of skipped()) notes[s] = "skipped: use KICK_APPROVED_CHANNELS for authorized Kick live capture";
   try {
     const who = email();
     const sub = await getSubscriberByEmail(who);

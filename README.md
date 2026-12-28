@@ -65,3 +65,21 @@ credentials are set: YouTube (HSW365MEDIA), Facebook Page, Instagram Reels, X, R
 - YouTube: default API quota allows about 6 uploads/day (1,600 units each of 10,000).
 - Snapchat: no public posting API exists for regular accounts, so it cannot be automated.
 - Reddit: posts the YouTube link to the subs in `REDDIT_SUBS`; keep that list to subs that allow clip links.
+
+## Kick live autopilot and bounty workflow
+
+KLIPIT monitors approved Kick channels around the clock on an always-on Render service. Create a developer app at https://docs.kick.com/ and set KICK_CLIENT_ID, KICK_CLIENT_SECRET and KICK_APPROVED_CHANNELS (comma-separated channel slugs) in the server environment, never GitHub. Only add creators whose documented permission covers capture, public storage, editing and intended distribution, including third-party audio and media. The existing clip bucket is public; do not enqueue private recordings.
+
+The worker checks official channel metadata, captures one bounded live segment at a time using normal yt-dlp extraction and FFmpeg, hands it to the existing Whisper/Claude/vertical rendering queue, and deduplicates stream time windows. Default: 10-minute checks, five-minute capture, one clip job at a time. If access is refused, it stops that capture; upload an authorized creator-provided recording instead. This is sampled capture, not continuous recording of every stream. Owner-authenticated GET /api/owner/kick provides channel status; public health shows general status.
+
+Clips are held by default; KICK_AUTO_YOUTUBE=on opts in to the credited YouTube publishing queue for approved channels only. KICK_AUTOPILOT=off stops future captures. A running capture may complete. Restarted live recordings are not retried as URLs. There is no invented Kick upload or purchase endpoint.
+
+### Earn from Kick
+- Check https://bounties.kick.com/ for active campaigns, eligibility, rules, deadlines and required clip type. Some require native Kick clip links, not MP4s; submit using Kick's own clipping/submission functionality. Do not submit generated clips when forbidden.
+- Package authorized clips with creator credit, source link, timestamps, permission record, and campaign rules. Offer paid editing or pitch a negotiated clipping partnership. Do not represent that Kick will buy clips or guarantee payment.
+- See https://help.kick.com/en/articles/11744042-guide-to-kick-bounties and https://kick.com/terms-of-service.
+
+### Activation checklist
+1. Confirm approved channels and rights; configure credentials securely in Render.
+2. Deploy and check /api/health; sign in as owner and check /api/owner/kick after the first poll.
+3. Test one authorized live stream, verify MP4 and creator credit, then opt in to YouTube publishing if permitted. If extraction fails, do not bypass access restrictions.

@@ -62,3 +62,17 @@ services:
         sync: false
       - key: REDDIT_SUBS
         sync: false
+      - key: KICK_CLIENT_ID
+        sync: false
+      - key: KICK_CLIENT_SECRET
+        sync: false
+      - key: KICK_APPROVED_CHANNELS
+        sync: false
+      - key: KICK_AUTOPILOT
+        value: "on"
+      - key: KICK_POLL_MIN
+        value: "10"
+      - key: KICK_CAPTURE_SECONDS
+        value: "300"
+      - key: KICK_AUTO_YOUTUBE
+        value: "off"

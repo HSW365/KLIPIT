@@ -17,6 +17,7 @@ import { startAutopost, autopostState, tick as autopostTick } from "./lib/autopo
 import { platformStatus, makeCopy } from "./lib/publish.js";
 import { startWatch, watchState, watchTick } from "./lib/watch.js";
 import { startDaily, dailyState, dailyTick, queueForYouTube } from "./lib/daily.js";
+import { startKick, kickState } from "./lib/kick.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -54,6 +55,7 @@ app.get("/api/health", (_req, res) => {
     autopost: { platforms: platformStatus(), ...autopostState() },
     watch: watchState(),
     daily: dailyState(),
+    kick: { configured: kickState().configured, enabled: kickState().enabled, at: kickState().at, note: kickState().note },
   });
 });
 
@@ -256,13 +258,14 @@ app.post("/api/clip", requireAuth, async (req, res) => {
     const link = normalizeSource(req.body?.sourceUrl);
     if (!link.ok) return res.status(400).json({ error: link.error });
     const sourceUrl = link.url;
+    if (link.platform === "kick" && req.body?.rightsConfirmed !== true) return res.status(400).json({ error: "Confirm permission to clip and store this Kick broadcast." });
     const sub = await getSubscriberByEmail(req.email);
     if (!sub) return res.status(402).json({ error: "Your plan is not active. Pick a plan to keep clipping." });
     const tier = getTier(sub.tier);
     if (queue.some((q) => q.email === req.email) || running?.email === req.email)
       return res.status(409).json({ error: "You already have a stream being clipped. It will show below when it is done." });
     const job = await createJob({ email: req.email, tier: sub.tier, sourceUrl });
-    queue.push({ id: job.id, email: req.email, sourceUrl, tier });
+    queue.push({ id: job.id, email: req.email, sourceUrl, tier, hold: link.platform === "kick" });
     pump();
     res.json({ jobId: job.id, platform: link.platform, position: queuePos(job.id) });
   } catch (e) {
@@ -436,7 +439,7 @@ async function pump() {
       async (c, i) => {
         // each clip goes live in the library as soon as it is cut
         const url = await uploadClip(c.file, `${id}/${String(i + 1).padStart(2, "0")}-${slug(c.title)}.mp4`);
-        results.push({ title: c.title, caption: c.caption, start: c.start, end: c.end, url });
+        results.push({ title: c.title, caption: c.caption, start: c.start, end: c.end, url, ...(running.streamer ? { streamer: running.streamer, creditUrl: running.creditUrl } : {}) });
         await fs.rm(c.file, { force: true }).catch(() => {});
         await updateJob(id, { clips: results }).catch(() => {});
       });
@@ -468,16 +471,18 @@ app.use("/yt", (req, res, next) => { res.setHeader("Access-Control-Allow-Origin"
 app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["html"], maxAge: "1h", setHeaders: (res, p) => { if (/\.(html|js|css)$/.test(p)) res.setHeader("Cache-Control", "no-cache"); } }));
 app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html"), { cacheControl: false, headers: { "Cache-Control": "no-cache" } }));
 
+app.get("/api/owner/kick", requireAuth, requireOwner, (_req, res) => res.json(kickState()));
+
 app.post("/api/autopost/run", ytKey, async (_req, res) => { await autopostTick(); res.json(autopostState()); });
 app.post("/api/daily/run", ytKey, async (_req, res) => res.json(await dailyTick(enqueueWatch, true)));
 app.post("/api/watch/run", ytKey, async (_req, res) => res.json(await watchTick(enqueueWatch)));
 
 // Auto-watch hands new broadcasts to the same one-at-a-time queue as pasted links.
-async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer, creditUrl }) {
+async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer, creditUrl, mediaFile, uploadDir }) {
   const same = queue.find((q) => q.sourceUrl === sourceUrl) || (running?.sourceUrl === sourceUrl ? running : null);
   if (same) { if (daily) Object.assign(same, { daily: true, hold: false, streamer, creditUrl }); return; }
   const job = await createJob({ email, tier, sourceUrl });
-  queue.push({ id: job.id, email, sourceUrl, tier: getTier(tier), hold, daily, streamer, creditUrl });
+  queue.push({ id: job.id, email, sourceUrl: mediaFile ? "file://" + encodeURI(mediaFile) : sourceUrl, uploadDir, tier: getTier(tier), hold, daily, streamer, creditUrl });
   pump();
 }
 
@@ -486,6 +491,7 @@ app.listen(PORT, async () => {
   startAutopost();
   startWatch(enqueueWatch);
   startDaily(enqueueWatch);
+  startKick(enqueueWatch, () => !running && !queue.length);
   const again = await failStuckJobs().catch((e) => (console.error("[boot]", e.message), []));
   for (const j of again) if (getTier(j.tier)) queue.push({ id: j.id, email: j.email, sourceUrl: j.source_url, tier: getTier(j.tier), retry: true, hold: OWNER_EMAILS.includes(j.email) });
   pump();

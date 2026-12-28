@@ -207,7 +207,7 @@ export async function failStuckJobs() {
   for (const j of data || []) {
     const n = Array.isArray(j.clips) ? j.clips.length : 0;
     const fresh = Date.now() - new Date(j.created_at).getTime() < 24 * 3600e3;
-    if (!n && fresh && j.email && !j.source_url.startsWith("upload:") && j.progress !== RETRY_MARK && !again.some((a) => a.source_url === j.source_url && a.email === j.email)) {
+    if (!n && fresh && j.email && !j.source_url.startsWith("upload:") && !j.source_url.startsWith("kick-live:") && j.progress !== RETRY_MARK && !again.some((a) => a.source_url === j.source_url && a.email === j.email)) {
       const { error: e1 } = await db.from("klipit_jobs").update({ status: "queued", progress: RETRY_MARK, updated_at: now }).eq("id", j.id);
       if (e1) throw e1;
       again.push(j);

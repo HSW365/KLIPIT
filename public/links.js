@@ -36,10 +36,14 @@ export function normalizeSource(input) {
     return bad("That Twitch link is not a VOD or a channel. Copy the link of the past broadcast.");
   }
 
-  if (/^(?:www\.|clips\.)?kick\.com$/.test(host))
-    return bad("Kick blocks Klipit's servers, so Kick links can't be clipped yet. Paste the Twitch or YouTube VOD of the same stream instead.");
+  if (/^(?:www\.)?kick\.com$/.test(host)) {
+    const uuid = seg.at(-1);
+    if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(uuid || "") && (["video", "videos"].includes(seg[0]) || (seg.length === 3 && seg[1] === "videos" && /^[a-z0-9_-]+$/i.test(seg[0]))))
+      return { ok: true, platform: "kick", url: "https://kick.com/" + seg.join("/") };
+    return bad("Paste a finished Kick VOD link, or upload an authorized recording. Live capture is configured in owner autopilot.");
+  }
 
-  return bad("Klipit reads YouTube and Twitch links. Paste one of those.");
+  return bad("Klipit reads YouTube, Twitch and accessible Kick VOD links.");
 }
 
 export const platformOf = (v) => { const r = normalizeSource(v); return r.ok ? r.platform : null; };
