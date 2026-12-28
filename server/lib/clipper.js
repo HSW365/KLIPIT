@@ -316,7 +316,7 @@ async function encode(inputs, audioMap, pick, tier, out) {
   if (tier.watermark && HAS_FONT) fc += "," + drawtext("KLIPIT", "y=h*0.86", Math.round(W / 26), 0.7, false);
   fc += ",format=yuv420p[v]";
   await run("ffmpeg", ["-y", "-loglevel", "error", ...inputs, "-filter_complex", fc, "-map", "[v]", "-map", audioMap,
-    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads", "0", "-c:a", "aac", "-b:a", "160k",
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads", "2", "-filter_threads", "1", "-x264-params", "rc-lookahead=10", "-c:a", "aac", "-b:a", "160k",
     "-movflags", "+faststart", out], { timeout: 10 * 60e3, maxBuffer: 16 << 20 });
 }
 

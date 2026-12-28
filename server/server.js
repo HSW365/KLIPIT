@@ -16,6 +16,7 @@ import { normalizeSource } from "../public/links.js";
 import { startAutopost, autopostState, tick as autopostTick } from "./lib/autopost.js";
 import { platformStatus, makeCopy } from "./lib/publish.js";
 import { startWatch, watchState, watchTick } from "./lib/watch.js";
+import { startPrune, pruneState, pruneTick } from "./lib/prune.js";
 import { startDaily, dailyState, dailyTick, queueForYouTube } from "./lib/daily.js";
 import { startKick, kickState } from "./lib/kick.js";
 
@@ -55,6 +56,7 @@ app.get("/api/health", (_req, res) => {
     autopost: { platforms: platformStatus(), ...autopostState() },
     watch: watchState(),
     daily: dailyState(),
+    prune: pruneState(),
     kick: { configured: kickState().configured, enabled: kickState().enabled, at: kickState().at, note: kickState().note },
   });
 });
@@ -474,6 +476,7 @@ app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "i
 app.get("/api/owner/kick", requireAuth, requireOwner, (_req, res) => res.json(kickState()));
 
 app.post("/api/autopost/run", ytKey, async (_req, res) => { await autopostTick(); res.json(autopostState()); });
+app.post("/api/prune/run", ytKey, async (_req, res) => res.json(await pruneTick([running?.id, ...queue.map((q) => q.id)].filter(Boolean))));
 app.post("/api/daily/run", ytKey, async (_req, res) => res.json(await dailyTick(enqueueWatch, true)));
 app.post("/api/watch/run", ytKey, async (_req, res) => res.json(await watchTick(enqueueWatch)));
 
@@ -491,6 +494,7 @@ app.listen(PORT, async () => {
   startAutopost();
   startWatch(enqueueWatch);
   startDaily(enqueueWatch);
+  startPrune(() => [running?.id, ...queue.map((q) => q.id)].filter(Boolean));
   startKick(enqueueWatch, () => !running && !queue.length);
   const again = await failStuckJobs().catch((e) => (console.error("[boot]", e.message), []));
   for (const j of again) if (getTier(j.tier)) queue.push({ id: j.id, email: j.email, sourceUrl: j.source_url, tier: getTier(j.tier), retry: true, hold: OWNER_EMAILS.includes(j.email) });
