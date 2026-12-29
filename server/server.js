@@ -9,7 +9,7 @@ import os from "node:os";
 
 import { TIERS, getTier } from "./lib/tiers.js";
 import { createCheckoutSession, handleWebhook, confirmCheckout, cardLast4, billingPortal } from "./lib/stripe.js";
-import { getSubscriberByEmail, isComp, isP2P, createOrder, listOrders, findOrderByCode, latestOrder, reviewOrder, activateP2P, emailInUse, createJob, updateJob, getJob, listJobs, failStuckJobs, RETRY_MARK, uploadClip, setClipYt, listYtQueue, queueJobForPublish, OWNER_EMAILS } from "./lib/supabase.js";
+import { findJobBySource, getSubscriberByEmail, isComp, isP2P, createOrder, listOrders, findOrderByCode, latestOrder, reviewOrder, activateP2P, emailInUse, createJob, updateJob, getJob, listJobs, failStuckJobs, RETRY_MARK, uploadClip, setClipYt, listYtQueue, queueJobForPublish, OWNER_EMAILS } from "./lib/supabase.js";
 import { clipStream, ClipError } from "./lib/clipper.js";
 import { issueToken, readToken, requireAuth, limited, safeEqual } from "./lib/auth.js";
 import { normalizeSource } from "../public/links.js";
@@ -185,7 +185,21 @@ app.post("/api/auth/signin", async (req, res) => {
 });
 
 // Owner PIN login: the PIN service (Supabase edge function owner-pin) verifies its own signed token.
-const OWNER_PIN_API = `${(process.env.SUPABASE_URL || "https://lsxdlmrjrcivxwgfkpop.supabase.co").replace(/\/$/, "")}/functions/v1/owner-pin`;
+// The HSW365 owner PIN service: the same PIN signs the owner in to every app.
+const OWNER_PIN_API = process.env.OWNER_PIN_URL || "https://hsw365-chat.onrender.com/owner";
+// The owner PIN box on Klipit's pages talks to the PIN service through this server.
+app.post("/api/owner-pin", async (req, res) => {
+  try {
+    if (limited(`pin:${req.ip}`, 20)) return res.status(429).json({ ok: false, error: "Too many tries. Wait 15 minutes." });
+    const b = req.body || {};
+    const body = Object.fromEntries(Object.entries(b).filter(([k, v]) => ["a", "action", "pin", "code", "token"].includes(k) && typeof v === "string" && v.length < 400));
+    const r = await fetch(OWNER_PIN_API, { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": req.ip }, body: JSON.stringify(body), signal: AbortSignal.timeout(60e3) });
+    res.status(r.status).json(await r.json().catch(() => ({ ok: false, error: "Try again." })));
+  } catch (e) {
+    console.error("[owner-pin]", e.message);
+    res.status(503).json({ ok: false, error: "The PIN service is waking up. Try again in a minute." });
+  }
+});
 app.post("/api/auth/owner", async (req, res) => {
   try {
     if (limited(`own:${req.ip}`, 30)) return res.status(429).json({ error: "Too many tries. Wait 15 minutes." });
@@ -508,12 +522,25 @@ app.post("/api/daily/run", ytKey, async (_req, res) => res.json(await dailyTick(
 app.post("/api/watch/run", ytKey, async (_req, res) => res.json(await watchTick(enqueueWatch)));
 
 // Auto-watch hands new broadcasts to the same one-at-a-time queue as pasted links.
-async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer, creditUrl, mediaFile, uploadDir }) {
-  const same = queue.find((q) => q.sourceUrl === sourceUrl) || (running?.sourceUrl === sourceUrl ? running : null);
+async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer, creditUrl, mediaFile, uploadDir, jobKey }) {
+  const same = !jobKey && (queue.find((q) => q.sourceUrl === sourceUrl) || (running?.sourceUrl === sourceUrl ? running : null));
   if (same) { if (daily) Object.assign(same, { daily: true, hold: false, streamer, creditUrl }); return; }
-  const job = await createJob({ email, tier, sourceUrl });
+  const job = await createJob({ email, tier, sourceUrl: jobKey || sourceUrl });
   queue.push({ id: job.id, email, sourceUrl: mediaFile ? "file://" + encodeURI(mediaFile) : sourceUrl, uploadDir, tier: getTier(tier), hold, daily, streamer, creditUrl });
   pump();
+}
+
+// Links that failed before a fix, clipped once more for the owner (kept in the library, never auto-posted).
+async function rerunOnce() {
+  const list = JSON.parse(await fs.readFile(path.join(__dirname, "rerun.json"), "utf8").catch(() => "[]"));
+  for (const r of list) {
+    const link = normalizeSource(r.url);
+    if (!link.ok) continue;
+    const key = `${link.url}#rerun=${r.id}`;
+    if (await findJobBySource(OWNER_EMAILS[0], key)) continue;
+    console.log("[rerun] clipping again:", link.url);
+    await enqueueWatch({ email: OWNER_EMAILS[0], tier: "elite", sourceUrl: link.url, jobKey: key, hold: true });
+  }
 }
 
 app.listen(PORT, async () => {
@@ -523,6 +550,7 @@ app.listen(PORT, async () => {
   startDaily(enqueueWatch);
   startPrune(() => [running?.id, ...queue.map((q) => q.id)].filter(Boolean));
   startKick(enqueueWatch, () => !running && !queue.length);
+  rerunOnce().catch((e) => console.error("[rerun]", e.message));
   const again = await failStuckJobs().catch((e) => (console.error("[boot]", e.message), []));
   for (const j of again) if (getTier(j.tier)) queue.push({ id: j.id, email: j.email, sourceUrl: j.source_url, tier: getTier(j.tier), retry: true, hold: OWNER_EMAILS.includes(j.email) });
   pump();

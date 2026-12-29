@@ -12,7 +12,7 @@
  */
 (function () {
   if (window.__hswOwnerLoaded) return; window.__hswOwnerLoaded = true;
-  var API = "https://lsxdlmrjrcivxwgfkpop.supabase.co/functions/v1/owner-pin";
+  var API = "/api/owner-pin"; // Klipit forwards to the HSW365 owner PIN service (one PIN for every app)
   var KEY = "hsw_owner";
   var ls = {
     get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
