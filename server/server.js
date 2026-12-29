@@ -35,6 +35,7 @@ app.use((_req, res, next) => {
 // HSW365 Stream (its own site) calls this API from the browser: allow only its origins.
 const STREAM_ORIGINS = String(process.env.STREAM_ORIGINS || "https://hsw365stream.onrender.com,https://hsw365stream.com,https://www.hsw365stream.com")
   .split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
+app.use("/links.js", (req, res, next) => { if (STREAM_ORIGINS.includes(req.headers.origin)) res.set({ "Access-Control-Allow-Origin": req.headers.origin, "Vary": "Origin" }); next(); });
 app.use("/api", (req, res, next) => {
   const o = req.headers.origin;
   if (o && STREAM_ORIGINS.includes(o)) {
