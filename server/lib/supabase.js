@@ -3,12 +3,16 @@ import * as local from "./localdb.js";
 
 // When the hosted database can't be reached, Klipit keeps running on its own disk storage (localdb.js).
 // KLIPIT_DB=local forces disk storage, KLIPIT_DB=hosted forces the database.
-let localOn = false, checkedAt = 0;
+let localOn = false, checkedAt = 0, checking = null;
 export async function usingLocal() {
   if (process.env.KLIPIT_DB === "local") return true;
   if (process.env.KLIPIT_DB === "hosted") return false;
+  if (checking) return checking; // calls that arrive during a check wait for its answer
   if (Date.now() - checkedAt < 120e3) return localOn;
-  checkedAt = Date.now();
+  checking = checkDb().finally(() => { checking = null; checkedAt = Date.now(); });
+  return checking;
+}
+async function checkDb() {
   const was = localOn;
   const url = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) localOn = true;
