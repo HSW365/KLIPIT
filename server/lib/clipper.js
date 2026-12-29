@@ -35,7 +35,8 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
     onProgress("Reading the stream");
     sourceUrl = await resolveChannel(sourceUrl, onProgress);
     let info = isFile(sourceUrl) ? await probeFile(filePath(sourceUrl)) : await probe(sourceUrl);
-    if (info.isLive) {
+    // A broadcast Twitch is still recording reads as live; with a scan range it is clipped like a VOD.
+    if (info.isLive && tier.scanFrom === undefined) {
       // Live right now: record the next few minutes of the stream, then clip that recording.
       const secs = liveSeconds(tier);
       onProgress(`Recording ${Math.round(secs / 60)} minutes of the live stream`);
@@ -43,11 +44,13 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
       sourceUrl = "file://" + encodeURI(file);
       info = { ...(await probeFile(file)), title: info.title };
     }
-    const window = Math.min(tier.maxMinutes * 60, info.duration || tier.maxMinutes * 60);
+    // tier.scanFrom (seconds) scans a later part of a long broadcast, e.g. the last 24 hours of a 24/7 stream.
+    const from = isFile(sourceUrl) ? 0 : Math.max(0, Math.floor(tier.scanFrom || 0));
+    const window = Math.min(tier.maxMinutes * 60, info.duration ? Math.max(60, info.duration - from) : tier.maxMinutes * 60);
 
     let picks = [];
     onProgress("Checking for captions");
-    const transcript = isFile(sourceUrl) ? [] : await fetchTranscript(sourceUrl, work);
+    const transcript = isFile(sourceUrl) || from ? [] : await fetchTranscript(sourceUrl, work);
     if (transcript.length > 20) {
       onProgress("Finding the best moments");
       picks = await pickHighlights(transcript, tier.clipsPerStream, window).catch((e) => {
@@ -56,7 +59,7 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
       });
     }
     if (!picks.length) {
-      picks = await audioHighlights(sourceUrl, window, tier.clipsPerStream, work, onProgress);
+      picks = await audioHighlights(sourceUrl, window, tier.clipsPerStream, work, onProgress, from);
     }
     if (!picks.length) throw new ClipError("Klipit could not find clear highlight moments in that stream. Try a longer stream or a different VOD.");
 
@@ -200,7 +203,7 @@ async function fetchTranscript(url, work) {
 
 // No captions (most Twitch/Kick VODs): find the loudest reactions in the audio, transcribe just those
 // windows locally, then let Claude pick and title the best ones.
-async function audioHighlights(url, windowSec, count, work, onProgress) {
+async function audioHighlights(url, windowSec, count, work, onProgress, from = 0) {
   onProgress("Listening to the stream");
   let src;
   if (isFile(url)) src = filePath(url);
@@ -209,15 +212,15 @@ async function audioHighlights(url, windowSec, count, work, onProgress) {
     src = audioUrl.trim().split("\n")[0];
   }
   const local = path.join(work, "audio.ogg");
-  const rms = await loudnessPerSecond(src, windowSec, local, (s) => onProgress(`Listening to the stream (${Math.min(99, Math.round((s / windowSec) * 100))}%)`));
+  const rms = await loudnessPerSecond(src, windowSec, local, from, (s) => onProgress(`Listening to the stream (${Math.min(99, Math.round((s / windowSec) * 100))}%)`));
   if (rms.length < 30) return [];
 
   // smooth over 3s, score against a rolling 2-minute baseline so loud games don't drown everything
   const sm = rms.map((_, i) => avg(rms.slice(Math.max(0, i - 1), i + 2)));
   const score = sm.map((v, i) => v - avg(sm.slice(Math.max(0, i - 60), i + 60)));
   // skip the "starting soon" intro and the outro, where streams are usually not in the game yet
-  const intro = rms.length > 1800 ? Math.min(600, rms.length * 0.08) : 0;
-  const outro = rms.length > 1800 ? 180 : 0;
+  const intro = !from && rms.length > 1800 ? Math.min(600, rms.length * 0.08) : 0;
+  const outro = !from && rms.length > 1800 ? 180 : 0;
   score.forEach((_, i) => { if (i < intro || i > rms.length - outro) score[i] = -Infinity; });
   const order = score.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]);
   const peaks = [];
@@ -255,12 +258,14 @@ async function audioHighlights(url, windowSec, count, work, onProgress) {
   }
 
   onProgress("Picking the best moments");
+  // times so far count from the start of the scanned part; clips are cut from the whole broadcast
+  if (from) cands.forEach((c) => { c.start += from; c.end += from; c.peak += from; });
   return rankCandidates(cands, count);
 }
 
-function loudnessPerSecond(src, windowSec, saveTo, onSec) {
+function loudnessPerSecond(src, windowSec, saveTo, from, onSec) {
   return new Promise((resolve, reject) => {
-    const args = ["-hide_banner", "-nostats", "-t", String(windowSec), "-i", src, "-vn", "-ac", "1",
+    const args = ["-hide_banner", "-nostats", ...(from ? ["-ss", String(from)] : []), "-t", String(windowSec), "-i", src, "-vn", "-ac", "1",
       "-af", "aresample=8000,asetnsamples=n=8000:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
       "-f", "null", "-",
       "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k", "-y", saveTo];

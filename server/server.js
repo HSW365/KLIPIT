@@ -546,11 +546,15 @@ app.post("/api/daily/run", ytKey, async (_req, res) => res.json(await dailyTick(
 app.post("/api/watch/run", ytKey, async (_req, res) => res.json(await watchTick(enqueueWatch)));
 
 // Auto-watch hands new broadcasts to the same one-at-a-time queue as pasted links.
-async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer, creditUrl, mediaFile, uploadDir }) {
-  const same = queue.find((q) => q.sourceUrl === sourceUrl) || (running?.sourceUrl === sourceUrl ? running : null);
+// jobKey: the name a job is saved under when it differs from the link (one day of a 24/7 broadcast).
+// scan: { from, minutes } clips only that part of a long broadcast.
+async function enqueueWatch({ email, tier, sourceUrl, hold, daily, streamer, creditUrl, mediaFile, uploadDir, jobKey, scan }) {
+  const key = jobKey || sourceUrl;
+  const same = queue.find((q) => (q.key || q.sourceUrl) === key) || ((running?.key || running?.sourceUrl) === key ? running : null);
   if (same) { if (daily) Object.assign(same, { daily: true, hold: false, streamer, creditUrl }); return; }
-  const job = await createJob({ email, tier, sourceUrl });
-  queue.push({ id: job.id, email, sourceUrl: mediaFile ? "file://" + encodeURI(mediaFile) : sourceUrl, uploadDir, tier: getTier(tier), hold, daily, streamer, creditUrl });
+  const job = await createJob({ email, tier, sourceUrl: key });
+  const t = scan ? { ...getTier(tier), scanFrom: scan.from, maxMinutes: scan.minutes } : getTier(tier);
+  queue.push({ id: job.id, key, email, sourceUrl: mediaFile ? "file://" + encodeURI(mediaFile) : sourceUrl, uploadDir, tier: t, hold, daily, streamer, creditUrl });
   pump();
 }
 
@@ -562,7 +566,7 @@ app.listen(PORT, async () => {
   startPrune(() => [running?.id, ...queue.map((q) => q.id)].filter(Boolean));
   startKick(enqueueWatch, () => !running && !queue.length);
   const again = await failStuckJobs().catch((e) => (console.error("[boot]", e.message), []));
-  for (const j of again) if (getTier(j.tier)) queue.push({ id: j.id, email: j.email, sourceUrl: j.source_url, tier: getTier(j.tier), retry: true, hold: OWNER_EMAILS.includes(j.email) });
+  for (const j of again) if (getTier(j.tier) && !/#day=/.test(j.source_url)) queue.push({ id: j.id, email: j.email, sourceUrl: j.source_url, tier: getTier(j.tier), retry: true, hold: OWNER_EMAILS.includes(j.email) });
   pump();
   await fs.mkdir(UPLOAD_DIR, { recursive: true }).catch(() => {});
   sweepUploads().catch(() => {});

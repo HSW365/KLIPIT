@@ -8,6 +8,8 @@
 // DAILY_HOUR      hour (America/New_York) the daily pick runs (default 6)
 // DAILY_YT        comma list of YouTube channel ids whose finished live streams are picked
 //                 (default: his own @HOODSTAR365, UCTz6a3sFfvLiAVRJzAqZRKw)
+// DAILY_247       on (default): a channel that is live around the clock never "finishes", so each day
+//                 its broadcast's previous 24 hours are clipped and queued too (DAILY_247=off stops it)
 // DAILY=off       stops it
 import { findJobBySource, getJob, getSubscriberByEmail, setClipYt, OWNER_EMAILS } from "./supabase.js";
 import { normalizeSource } from "../../public/links.js";
@@ -41,9 +43,19 @@ async function recentVods(login) {
   const u = j?.data?.user;
   if (!u) throw new Error(j?.data ? "no such Twitch channel" : "Twitch did not answer");
   const since = Date.now() - 48 * 3600e3;
-  return (u.videos?.edges || []).map((e) => e.node)
+  const nodes = (u.videos?.edges || []).map((e) => e.node);
+  const done = nodes
     .filter((n) => n.status !== "RECORDING" && Date.parse(n.createdAt) >= since && n.lengthSeconds >= 10 * 60)
     .map((n) => ({ url: `https://www.twitch.tv/videos/${n.id}`, views: n.viewCount || 0, title: n.title, streamer: u.displayName || login, creditUrl: `twitch.tv/${login}` }));
+  // 24/7: the broadcast still running, once it has a few hours in it. Its previous 24 hours get clipped today.
+  const live = process.env.DAILY_247 === "off" ? null : nodes.find((n) => n.status === "RECORDING" && n.lengthSeconds >= 3 * 3600);
+  if (live) {
+    const from = Math.max(0, live.lengthSeconds - 24 * 3600);
+    done.push({ url: `https://www.twitch.tv/videos/${live.id}`, key: `https://www.twitch.tv/videos/${live.id}#day=${etDate()}`,
+      scan: { from, minutes: Math.ceil((live.lengthSeconds - from) / 60) }, views: Number.MAX_SAFE_INTEGER, // always today's first pick
+      title: live.title, streamer: u.displayName || login, creditUrl: `twitch.tv/${login}` });
+  }
+  return done;
 }
 
 // YouTube: read-only API calls with a channel login already connected in iRun (1 quota unit each).
@@ -126,15 +138,15 @@ export async function dailyTick(enqueue, force = false) {
     const picked = [];
     for (const v of all) {
       if (picked.length >= picks()) break;
-      const old = await findJobBySource(who, v.url);
+      const old = await findJobBySource(who, v.key || v.url);
       if (old?.status === "done") {
         const n = await queueForYouTube(old.id, v.streamer, v.creditUrl);
         if (n) { picked.push({ ...v, queued: n }); }
         continue;
       }
       if (old) continue; // still clipping or failed earlier
-      await enqueue({ email: who, tier: sub.tier, sourceUrl: v.url, daily: true, streamer: v.streamer, creditUrl: v.creditUrl });
-      picked.push({ ...v, queued: "clipping" });
+      await enqueue({ email: who, tier: sub.tier, sourceUrl: v.url, jobKey: v.key, scan: v.scan, daily: true, streamer: v.streamer, creditUrl: v.creditUrl });
+      picked.push({ ...v, views: v.key ? "live 24/7" : v.views, queued: "clipping" });
     }
     lastDay = today;
     state = { at: new Date().toISOString(), day: today, picked, notes };
