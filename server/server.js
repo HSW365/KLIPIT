@@ -12,7 +12,7 @@ import { createCheckoutSession, handleWebhook, confirmCheckout, cardLast4, billi
 import { getSubscriberByEmail, isComp, isP2P, createOrder, listOrders, findOrderByCode, latestOrder, reviewOrder, activateP2P, emailInUse, createJob, updateJob, getJob, listJobs, failStuckJobs, RETRY_MARK, uploadClip, setClipYt, listYtQueue, queueJobForPublish, OWNER_EMAILS } from "./lib/supabase.js";
 import { clipStream, ClipError } from "./lib/clipper.js";
 import { issueToken, readToken, requireAuth, limited, safeEqual } from "./lib/auth.js";
-import { normalizeSource } from "../public/links.js";
+import { normalizeSource, needsRights } from "../public/links.js";
 import { startAutopost, autopostState, tick as autopostTick } from "./lib/autopost.js";
 import { platformStatus, makeCopy } from "./lib/publish.js";
 import { startWatch, watchState, watchTick } from "./lib/watch.js";
@@ -29,6 +29,18 @@ app.set("trust proxy", 1);
 app.disable("x-powered-by");
 app.use((_req, res, next) => {
   res.set({ "X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin", "X-Frame-Options": "SAMEORIGIN" });
+  next();
+});
+
+// HSW365 Stream (its own site) calls this API from the browser: allow only its origins.
+const STREAM_ORIGINS = String(process.env.STREAM_ORIGINS || "https://hsw365stream.onrender.com,https://hsw365stream.com,https://www.hsw365stream.com")
+  .split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
+app.use("/api", (req, res, next) => {
+  const o = req.headers.origin;
+  if (o && STREAM_ORIGINS.includes(o)) {
+    res.set({ "Access-Control-Allow-Origin": o, "Vary": "Origin", "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Max-Age": "600" });
+    if (req.method === "OPTIONS") return res.sendStatus(204);
+  }
   next();
 });
 
@@ -201,15 +213,44 @@ app.post("/api/auth/owner", async (req, res) => {
   }
 });
 
+// HSW365 Stream sign-in: the person's HSW365 Stream session (same Supabase project) proves their email.
+const SB_URL = (process.env.SUPABASE_URL || "https://lsxdlmrjrcivxwgfkpop.supabase.co").replace(/\/$/, "");
+app.post("/api/auth/stream", async (req, res) => {
+  try {
+    if (limited(`str:${req.ip}`, 60)) return res.status(429).json({ error: "Too many tries. Wait 15 minutes." });
+    const jwt = String(req.body?.access_token || "");
+    if (jwt.split(".").length !== 3) return res.status(401).json({ error: "Sign in to HSW365 Stream first." });
+    const r = await fetch(`${SB_URL}/auth/v1/user`, { headers: { apikey: process.env.SUPABASE_SERVICE_ROLE_KEY || "", Authorization: `Bearer ${jwt}` }, signal: AbortSignal.timeout(15e3) });
+    if (r.status === 401 || r.status === 403) return res.status(401).json({ error: "Your HSW365 Stream sign-in ended. Sign in again." });
+    if (!r.ok) throw new Error("Supabase auth HTTP " + r.status);
+    const u = await r.json();
+    const email = String(u?.email || "").toLowerCase();
+    if (!EMAIL_RE.test(email)) return res.status(401).json({ error: "Your HSW365 Stream account has no email on it." });
+    res.json({ token: issueToken(email, 30, "stream"), email });
+  } catch (e) {
+    console.error("[stream auth]", e.message);
+    res.status(503).json({ error: "HSW365 Stream sign-in is not answering right now. Try again in a minute." });
+  }
+});
+
+// The person's Klipit plan. STREAM_MEMBER_TIER (starter, pro or elite), when set, covers HSW365 Stream members with no plan of their own.
+async function planFor(req) {
+  const sub = await getSubscriberByEmail(req.email);
+  if (sub) return sub;
+  const st = process.env.STREAM_MEMBER_TIER;
+  if (req.via === "stream" && st && getTier(st)) return { email: req.email, tier: st, status: "active", stream_member: true };
+  return null;
+}
+
 app.get("/api/me", requireAuth, async (req, res) => {
   try {
-    const sub = await getSubscriberByEmail(req.email);
+    const sub = await planFor(req);
     const jobs = await listJobs(req.email);
     const t = sub && getTier(sub.tier);
     const last = await latestOrder(req.email).catch(() => null);
     res.json({
       email: req.email,
-      plan: sub ? { ...(({ priceEnv, ...x }) => x)(t), status: sub.status, renews: sub.current_period_end, owner: isComp(sub), manual: isP2P(sub) } : null,
+      plan: sub ? { ...(({ priceEnv, ...x }) => x)(t), status: sub.status, renews: sub.current_period_end, owner: !sub.stream_member && isComp(sub), manual: !sub.stream_member && isP2P(sub), stream_member: !!sub.stream_member } : null,
       order: last && last.status === "pending" ? { code: last.code, tier: last.tier, method: last.method, amount: last.amount_cents / 100, status: last.status, pay: last.method === "cashapp" ? { to: PAY.cashtag, url: `https://cash.app/${PAY.cashtag}/${(last.amount_cents / 100).toFixed(last.amount_cents % 100 ? 2 : 0)}` } : last.method === "store" ? { to: "hsw365.net", url: storeUrl(last.tier, req.email, last.code) } : { to: PAY.zelle, payee: PAY.payee } } : null,
       jobs: jobs.map((j) => ({ ...j, position: queuePos(j.id) })),
     });
@@ -260,14 +301,17 @@ app.post("/api/clip", requireAuth, async (req, res) => {
     const link = normalizeSource(req.body?.sourceUrl);
     if (!link.ok) return res.status(400).json({ error: link.error });
     const sourceUrl = link.url;
-    if (link.platform === "kick" && req.body?.rightsConfirmed !== true) return res.status(400).json({ error: "Confirm permission to clip and store this Kick broadcast." });
-    const sub = await getSubscriberByEmail(req.email);
+    const fromStream = req.via === "stream" || req.body?.from === "stream";
+    if ((needsRights(link.platform) || fromStream) && req.body?.rightsConfirmed !== true)
+      return res.status(400).json({ error: "Confirm that you own this stream or have permission to clip it." });
+    const sub = await planFor(req);
     if (!sub) return res.status(402).json({ error: "Your plan is not active. Pick a plan to keep clipping." });
     const tier = getTier(sub.tier);
     if (queue.some((q) => q.email === req.email) || running?.email === req.email)
       return res.status(409).json({ error: "You already have a stream being clipped. It will show below when it is done." });
     const job = await createJob({ email: req.email, tier: sub.tier, sourceUrl });
-    queue.push({ id: job.id, email: req.email, sourceUrl, tier, hold: link.platform === "kick" });
+    // Clips of anything but YouTube/Twitch, and anything clipped from HSW365 Stream, stay in the library: never auto-posted.
+    queue.push({ id: job.id, email: req.email, sourceUrl, tier, hold: needsRights(link.platform) || fromStream });
     pump();
     res.json({ jobId: job.id, platform: link.platform, position: queuePos(job.id) });
   } catch (e) {
@@ -310,7 +354,7 @@ app.post("/api/upload/start", requireAuth, async (req, res) => {
     const size = Number(req.body?.size);
     if (!Number.isSafeInteger(size) || size < 1024 * 1024) return res.status(400).json({ error: "Pick the stream's video file (MP4 or MOV)." });
     if (size > UPLOAD_MAX) return res.status(400).json({ error: "That file is over 15 GB. Trim the stream or export it at 720p and try again." });
-    const sub = await getSubscriberByEmail(req.email);
+    const sub = await planFor(req);
     if (!sub) return res.status(402).json({ error: "Your plan is not active. Pick a plan to keep clipping." });
     if (busyClipping(req.email)) return res.status(409).json({ error: "You already have a stream being clipped. Upload this one when it is done." });
     for (const [oid, u] of uploads) if (u.email === req.email) { uploads.delete(oid); await fs.rm(u.dir, { recursive: true, force: true }).catch(() => {}); }
@@ -350,12 +394,12 @@ app.post("/api/upload/:id/finish", requireAuth, async (req, res) => {
   if (!u || u.email !== req.email) return res.status(404).json({ error: "That upload ended. Pick the file again." });
   if (u.received !== u.size) return res.status(409).json({ received: u.received });
   try {
-    const sub = await getSubscriberByEmail(req.email);
+    const sub = await planFor(req);
     if (!sub) return res.status(402).json({ error: "Your plan is not active. Pick a plan to keep clipping." });
     if (busyClipping(req.email)) return res.status(409).json({ error: "You already have a stream being clipped. Upload this one when it is done." });
     uploads.delete(req.params.id);
     const job = await createJob({ email: req.email, tier: sub.tier, sourceUrl: `upload:${u.name}` });
-    queue.push({ id: job.id, email: req.email, sourceUrl: "file://" + encodeURI(u.file), uploadDir: u.dir, tier: getTier(sub.tier) });
+    queue.push({ id: job.id, email: req.email, sourceUrl: "file://" + encodeURI(u.file), uploadDir: u.dir, tier: getTier(sub.tier), hold: req.via === "stream" || undefined });
     pump();
     res.json({ jobId: job.id, position: queuePos(job.id) });
   } catch (e) {
@@ -468,6 +512,26 @@ async function pump() {
 }
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "clip";
+
+// Owner self-test (x-queue-key): runs one link through the clipper without saving anything, to check a platform works.
+const selftests = new Map();
+app.post("/api/selftest", ytKey, (req, res) => {
+  const link = normalizeSource(req.body?.url);
+  if (!link.ok) return res.status(400).json({ error: link.error });
+  if (running || [...selftests.values()].some((t) => !t.done)) return res.status(409).json({ error: "Busy. Try again in a minute." });
+  const id = crypto.randomUUID().slice(0, 8);
+  const t = { id, url: link.url, platform: link.platform, steps: [], done: false, at: Date.now() };
+  selftests.set(id, t);
+  const tier = { ...getTier("starter"), clipsPerStream: 1, maxMinutes: Math.min(10, Number(req.body?.minutes) || 6) };
+  clipStream(link.url, tier, (m) => t.steps.push(m), async (c) => {
+    const d = await import("node:child_process").then(({ execFileSync }) => execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration,size", "-of", "csv=p=0", c.file]).toString().trim());
+    t.clip = { title: c.title, start: c.start, end: c.end, probe: d };
+  }).then(async ({ work, title }) => { t.title = title; t.ok = true; await fs.rm(work, { recursive: true, force: true }).catch(() => {}); })
+    .catch((e) => { t.ok = false; t.error = e instanceof ClipError ? e.message : String(e.message).slice(0, 300); })
+    .finally(() => { t.done = true; t.secs = Math.round((Date.now() - t.at) / 1000); });
+  res.json({ id });
+});
+app.get("/api/selftest/:id", ytKey, (req, res) => res.json(selftests.get(req.params.id) || { error: "No such test." }));
 
 app.use("/yt", (req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
 app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["html"], maxAge: "1h", setHeaders: (res, p) => { if (/\.(html|js|css)$/.test(p)) res.setHeader("Cache-Control", "no-cache"); } }));

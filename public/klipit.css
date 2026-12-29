@@ -85,7 +85,7 @@ h3{font-size:clamp(26px,2.4vw,34px)}
 .chips{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:16px}
 .chip{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:rgba(8,3,26,.55);font:700 13px/1 var(--mono);color:var(--mut);transition:.2s}
 .chip i{width:9px;height:9px;border-radius:50%;background:currentColor}
-.chip[data-p=youtube]{--c:#ff4d4d}.chip[data-p=twitch]{--c:#a970ff}.chip[data-p=kick]{--c:#53fc18}
+.chip[data-p=youtube]{--c:#ff4d4d}.chip[data-p=twitch]{--c:#a970ff}.chip[data-p=kick]{--c:#53fc18}.chip[data-p=instagram]{--c:#ff4fa3}.chip[data-p=facebook]{--c:#4d8dff}
 .chip.on{color:#fff;border-color:var(--c);box-shadow:0 0 22px -4px var(--c);background:rgba(8,3,26,.8)}
 .chip.on i{background:var(--c);box-shadow:0 0 10px var(--c)}
 .say{display:inline-block;min-height:1.6em;margin-top:14px;padding:6px 14px;border-radius:999px;background:rgba(8,3,26,.6);font:400 15px var(--mono);color:#ffd7ea}

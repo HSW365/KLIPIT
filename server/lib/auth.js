@@ -8,19 +8,24 @@ const SECRET = () =>
 const b64 = (s) => Buffer.from(s).toString("base64url");
 const sign = (body) => crypto.createHmac("sha256", SECRET()).update(body).digest("base64url");
 
-export function issueToken(email, days = 60) {
-  const body = b64(JSON.stringify({ e: email.toLowerCase(), x: Date.now() + days * 864e5 }));
+// via: "stream" marks a session that came from an HSW365 Stream account.
+export function issueToken(email, days = 60, via) {
+  const body = b64(JSON.stringify({ e: email.toLowerCase(), x: Date.now() + days * 864e5, ...(via ? { v: via } : {}) }));
   return `${body}.${sign(body)}`;
 }
 
 export function readToken(token) {
+  return readSession(token)?.email || null;
+}
+
+export function readSession(token) {
   if (!token || typeof token !== "string" || !token.includes(".")) return null;
   const [body, sig] = token.split(".");
   const want = sign(body);
   if (sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return null;
   try {
-    const { e, x } = JSON.parse(Buffer.from(body, "base64url").toString());
-    return x > Date.now() ? e : null;
+    const { e, x, v } = JSON.parse(Buffer.from(body, "base64url").toString());
+    return x > Date.now() ? { email: e, via: v || null } : null;
   } catch {
     return null;
   }
@@ -28,9 +33,10 @@ export function readToken(token) {
 
 export function requireAuth(req, res, next) {
   const h = req.headers.authorization || "";
-  const email = readToken(h.startsWith("Bearer ") ? h.slice(7) : "");
-  if (!email) return res.status(401).json({ error: "Sign in to continue." });
-  req.email = email;
+  const sess = readSession(h.startsWith("Bearer ") ? h.slice(7) : "");
+  if (!sess) return res.status(401).json({ error: "Sign in to continue." });
+  req.email = sess.email;
+  req.via = sess.via;
   next();
 }
 

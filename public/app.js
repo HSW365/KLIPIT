@@ -1,5 +1,5 @@
 /* Klipit web app: paste any link, plans + checkout, sign in, clip library, billing. */
-import { normalizeSource } from "/links.js";
+import { normalizeSource, needsRights, PLATFORM_NAMES } from "/links.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -71,7 +71,7 @@ function detect() {
   const r = v ? normalizeSource(v) : null;
   $$(".chip").forEach((c) => c.classList.toggle("on", !!(r?.ok && c.dataset.p === r.platform)));
   if (!v) setSay(SAY_DEFAULT);
-  else if (r.ok) setSay(`Looks good. ${{ youtube: "YouTube", twitch: "Twitch", kick: "Kick" }[r.platform]} link ready.`, "ok");
+  else if (r.ok) setSay(`Looks good. ${PLATFORM_NAMES[r.platform] || "Video"} link ready${r.channel ? " (live now or the latest stream)" : ""}.`, "ok");
   else setSay(r.error, v.length > 12 ? "err" : "");
   return r;
 }
@@ -105,8 +105,8 @@ function pickPlan() {
 }
 
 async function startClip(sourceUrl) {
-  const kick = normalizeSource(sourceUrl).platform === "kick";
-  if (kick && !window.confirm("Do you have permission to clip and store this Kick recording, including any music or third-party material?")) return;
+  const kick = needsRights(normalizeSource(sourceUrl).platform);
+  if (kick && !window.confirm("Only clip streams you own or have permission to use. Do you own this stream or have permission to clip it, including any music or third-party material?")) return;
   const go = $("#go");
   busy(go, true, "Starting");
   try {

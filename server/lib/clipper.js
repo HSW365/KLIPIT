@@ -34,8 +34,15 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
   try {
     onProgress("Reading the stream");
     sourceUrl = await resolveChannel(sourceUrl, onProgress);
-    const info = isFile(sourceUrl) ? await probeFile(filePath(sourceUrl)) : await probe(sourceUrl);
-    if (info.isLive) throw new ClipError("That stream is still live. Paste the link again once it ends and the VOD is up.");
+    let info = isFile(sourceUrl) ? await probeFile(filePath(sourceUrl)) : await probe(sourceUrl);
+    if (info.isLive) {
+      // Live right now: record the next few minutes of the stream, then clip that recording.
+      const secs = liveSeconds(tier);
+      onProgress(`Recording ${Math.round(secs / 60)} minutes of the live stream`);
+      const file = await captureLive(sourceUrl, secs, work);
+      sourceUrl = "file://" + encodeURI(file);
+      info = { ...(await probeFile(file)), title: info.title };
+    }
     const window = Math.min(tier.maxMinutes * 60, info.duration || tier.maxMinutes * 60);
 
     let picks = [];
@@ -77,27 +84,80 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
   }
 }
 
-// Kick VOD URLs go through normal yt-dlp extraction. Access failures remain failures.
-// A Twitch channel link (twitch.tv/name) means "their most recent broadcast".
+// Channel links: Twitch and YouTube channels mean "live now, or the latest broadcast". Kick channels are read live.
+const TWITCH_GQL = { "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Content-Type": "application/json" };
 export async function resolveChannel(url, onProgress = () => {}) {
-  const m = url.match(/^https?:\/\/(?:www\.|m\.)?twitch\.tv\/([a-z0-9_]{3,25})\/?(?:\?.*)?$/i);
-  if (!m || ["videos", "directory", "search", "settings"].includes(m[1].toLowerCase())) return url;
-  onProgress(`Finding ${m[1]}'s latest broadcast`);
+  const tw = url.match(/^https?:\/\/(?:www\.|m\.)?twitch\.tv\/([a-z0-9_]{3,25})\/?(?:\?.*)?$/i);
+  if (tw && !["videos", "directory", "search", "settings"].includes(tw[1].toLowerCase())) return resolveTwitch(tw[1].toLowerCase(), onProgress);
+  const yt = url.match(/^https:\/\/www\.youtube\.com\/((?:@[\w.-]+)|(?:(?:channel|c|user)\/[\w.-]+))\/?$/);
+  if (yt) return resolveYouTube(yt[1], onProgress);
+  return url;
+}
+
+async function resolveTwitch(login, onProgress) {
+  onProgress(`Finding ${login}'s stream`);
   try {
     const r = await fetch("https://gql.twitch.tv/gql", {
-      method: "POST",
-      headers: { "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Content-Type": "application/json" },
-      body: JSON.stringify({ query: `query{user(login:${JSON.stringify(m[1].toLowerCase())}){videos(first:3,type:ARCHIVE,sort:TIME){edges{node{id status}}}}}` }),
+      method: "POST", headers: TWITCH_GQL, signal: AbortSignal.timeout(20e3),
+      body: JSON.stringify({ query: `query{user(login:${JSON.stringify(login)}){stream{id} videos(first:3,type:ARCHIVE,sort:TIME){edges{node{id status}}}}}` }),
     });
     const j = await r.json();
+    if (j?.data && !j.data.user) throw new ClipError(`There is no Twitch channel called ${login}.`);
+    if (j?.data?.user?.stream?.id) return `https://www.twitch.tv/${login}`; // live now: the live stream gets recorded
     const id = j?.data?.user?.videos?.edges?.map((e) => e.node).find((n) => n.status !== "RECORDING")?.id;
     if (id) return `https://www.twitch.tv/videos/${id}`;
-    if (j?.data && !j.data.user) throw new ClipError(`There is no Twitch channel called ${m[1]}.`);
   } catch (e) {
     if (e instanceof ClipError) throw e;
-    console.error("[resolve]", m[1], e.message);
+    console.error("[resolve twitch]", login, e.message);
   }
-  throw new ClipError(`${m[1]} has no past broadcasts saved on Twitch. Paste a VOD link instead.`);
+  throw new ClipError(`${login} is not live and has no past broadcasts saved on Twitch. Paste a VOD link instead.`);
+}
+
+async function resolveYouTube(ch, onProgress) {
+  onProgress("Finding the channel's stream");
+  const base = `https://www.youtube.com/${ch}`;
+  try {
+    const { stdout } = await run("yt-dlp", [...YTDLP, "--skip-download", "--print", "%(id)s\t%(is_live)s", `${base}/live`], { timeout: 60e3, maxBuffer: 1 << 20 });
+    const [id, live] = stdout.trim().split("\n").pop().split("\t");
+    if (/^[\w-]{11}$/.test(id) && live === "True") return `https://www.youtube.com/watch?v=${id}`;
+  } catch { /* not live right now */ }
+  for (const tab of ["streams", "videos"]) {
+    try {
+      const { stdout } = await run("yt-dlp", [...YTDLP.filter((a) => a !== "--no-playlist"), "--flat-playlist", "--playlist-end", "1", "--print", "%(id)s", `${base}/${tab}`], { timeout: 60e3, maxBuffer: 1 << 20 });
+      const id = stdout.trim().split("\n").pop();
+      if (/^[\w-]{11}$/.test(id)) return `https://www.youtube.com/watch?v=${id}`;
+    } catch (e) { console.error("[resolve youtube]", ch, tab, firstLine(e.stderr || e.message)); }
+  }
+  throw new ClipError("Klipit could not find a live stream or a past stream on that YouTube channel. Paste the video link instead.");
+}
+
+// How much of a live stream to record: LIVE_CAPTURE_SECONDS (default 5 minutes), never past the plan's scan limit or 10 minutes.
+export const liveSeconds = (tier) => Math.max(90, Math.min(Number(process.env.LIVE_CAPTURE_SECONDS) || 300, 600, (tier?.maxMinutes || 10) * 60));
+
+// Records the next `secs` seconds of a live stream to an MP4 with ffmpeg (stream copy, so it needs almost no memory).
+export async function captureLive(url, secs, work) {
+  let urls;
+  try {
+    const { stdout } = await run("yt-dlp", [...YTDLP, "-f", "b[height<=720]/best[height<=720]/b/bv*+ba", "-g", url], { timeout: 90e3, maxBuffer: 1 << 20 });
+    urls = stdout.trim().split("\n").filter((l) => /^https?:/.test(l)).slice(0, 2);
+  } catch (e) {
+    console.error("[live]", url, firstLine(e.stderr || e.message));
+  }
+  if (!urls?.length) throw new ClipError("Klipit could not open that live stream. If it just ended, paste the link again once the replay is up.");
+  const file = path.join(work, "live.mp4");
+  const inputs = urls.flatMap((u) => ["-rw_timeout", "20000000", "-i", u]);
+  const maps = urls.length > 1 ? ["-map", "0:v:0", "-map", "1:a:0?"] : ["-map", "0:v:0", "-map", "0:a:0?"];
+  try {
+    await run("ffmpeg", ["-nostdin", "-y", "-loglevel", "error", ...inputs, "-t", String(secs), ...maps, "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", file],
+      { timeout: (secs + 120) * 1000, maxBuffer: 1 << 20 });
+  } catch (e) {
+    // a stream that ends early still leaves a usable recording
+    if (!existsSync(file)) throw new ClipError("The live stream stopped before Klipit could record it.");
+    console.error("[live] recording ended early:", lastLine(e.stderr || e.message));
+  }
+  const got = await seconds(file).catch(() => 0);
+  if (!(got > 45)) throw new ClipError("The live stream gave Klipit less than a minute of video. Try again while the stream is running, or paste the replay link.");
+  return file;
 }
 
 async function probe(url) {
@@ -110,8 +170,13 @@ async function probe(url) {
     console.error("[probe]", url, msg);
     if (/sign in|bot|isn.t available|video unavailable/i.test(msg) && /youtu/i.test(url))
       throw new ClipError("YouTube blocked Klipit from opening this video. Download it (YouTube Studio > Content > Download) and tap Upload the video file.");
-    if (/kick\.com/i.test(url)) throw new ClipError("Kick did not provide accessible video. Upload an authorized recording instead.");
-    if (/unsupported url/i.test(msg)) throw new ClipError("That video link is not supported.");
+    if (/kick\.com/i.test(url)) {
+      if (/^https:\/\/kick\.com\/[\w-]+$/i.test(url)) throw new ClipError("That Kick channel is not live right now, or Kick turned Klipit away. Paste a Kick VOD or clip link, or upload the recording.");
+      throw new ClipError("Kick did not let Klipit open that video. Download it from Kick and tap Upload the video file.");
+    }
+    if (/instagram\.com/i.test(url)) throw new ClipError("Instagram only shows that video to signed-in viewers. Save the video (or the live replay) and tap Upload the video file.");
+    if (/facebook\.com|fb\.watch/i.test(url) && /login|log in|private|cannot parse|unavailable/i.test(msg)) throw new ClipError("Facebook keeps that video private. Make the video public, or download it and tap Upload the video file.");
+    if (/unsupported url/i.test(msg)) throw new ClipError("Klipit could not find a video on that page. Open the stream or video itself and copy its link.");
     throw new ClipError(`Could not open that link. ${msg.replace(/^ERROR:\s*/, "")}`);
   }
 }

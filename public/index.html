@@ -63,13 +63,13 @@
     <form class="paste" id="paste" novalidate autocomplete="off">
       <div class="paste-row">
         <label class="sr" for="url">Stream link</label>
-        <input id="url" type="text" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste a YouTube, Twitch or Kick VOD link">
+        <input id="url" type="text" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste any stream link: YouTube, Twitch, Kick, Instagram, Facebook">
         <button class="btn btn-paste" id="pastebtn" type="button">Paste</button>
         <button class="btn btn-sun" id="go" type="submit">Klip it</button>
       </div>
     </form>
-    <div class="chips" aria-hidden="true"><span class="chip" data-p="youtube"><i></i>YouTube</span><span class="chip" data-p="twitch"><i></i>Twitch</span><span class="chip" data-p="kick"><i></i>Kick VOD</span></div>
-    <p class="say" id="say" role="status" aria-live="polite">Works with full links, short links, mobile links and channel links.</p>
+    <div class="chips" aria-hidden="true"><span class="chip" data-p="youtube"><i></i>YouTube</span><span class="chip" data-p="twitch"><i></i>Twitch</span><span class="chip" data-p="kick"><i></i>Kick</span><span class="chip" data-p="instagram"><i></i>Instagram</span><span class="chip" data-p="facebook"><i></i>Facebook</span></div>
+    <p class="say" id="say" role="status" aria-live="polite">Works with VODs, live streams, clips and channel links. Only clip streams you own or have permission to use.</p>
     <p class="up-line">Link won't open? <button class="up-btn" id="upbtn" type="button">Upload the video file</button><input id="upfile" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.mkv,.webm" hidden></p>
   </div>
 </section>
