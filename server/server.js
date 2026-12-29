@@ -514,9 +514,13 @@ async function pump() {
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "clip";
 
-// Owner self-test (x-queue-key): runs one link through the clipper without saving anything, to check a platform works.
+// Owner self-test (x-queue-key or SELFTEST_KEY): runs one link through the clipper without saving anything, to check a platform works.
 const selftests = new Map();
-app.post("/api/selftest", ytKey, (req, res) => {
+const testKey = (req, res, next) => {
+  const k = String(req.headers["x-queue-key"] || "");
+  return [process.env.YT_QUEUE_KEY, process.env.SELFTEST_KEY].some((v) => v && safeEqual(k, v)) ? next() : res.status(401).json({ error: "No." });
+};
+app.post("/api/selftest", testKey, (req, res) => {
   const link = normalizeSource(req.body?.url);
   if (!link.ok) return res.status(400).json({ error: link.error });
   if (running || [...selftests.values()].some((t) => !t.done)) return res.status(409).json({ error: "Busy. Try again in a minute." });
@@ -532,7 +536,7 @@ app.post("/api/selftest", ytKey, (req, res) => {
     .finally(() => { t.done = true; t.secs = Math.round((Date.now() - t.at) / 1000); });
   res.json({ id });
 });
-app.get("/api/selftest/:id", ytKey, (req, res) => res.json(selftests.get(req.params.id) || { error: "No such test." }));
+app.get("/api/selftest/:id", testKey, (req, res) => res.json(selftests.get(req.params.id) || { error: "No such test." }));
 
 app.use("/yt", (req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
 app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["html"], maxAge: "1h", setHeaders: (res, p) => { if (/\.(html|js|css)$/.test(p)) res.setHeader("Cache-Control", "no-cache"); } }));

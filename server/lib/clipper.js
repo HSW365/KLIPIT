@@ -7,12 +7,30 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pickHighlights, rankCandidates } from "./highlights.js";
 
-const run = promisify(execFile);
+const exec = promisify(execFile);
+// YouTube often turns away server requests with one player client and serves another. When a yt-dlp call on a
+// YouTube link fails that way, it is tried again with the clients that usually still answer servers.
+const YT_FALLBACK = String(process.env.YT_CLIENTS || "tv,web_safari,mweb,android_vr").split(",").map((s) => s.trim()).filter(Boolean);
+const ytBlock = /player response|not a bot|sign in to confirm|HTTP Error 403|requested format is not available|no video formats|n challenge/i;
+async function run(cmd, args, opts) {
+  try { return await exec(cmd, args, opts); }
+  catch (e) {
+    const isYt = cmd === "yt-dlp" && args.some((a) => /youtu\.?be/.test(String(a)));
+    if (!isYt || !ytBlock.test(String(e.stderr || e.message))) throw e;
+    let last = e;
+    for (const client of YT_FALLBACK) {
+      try { return await exec(cmd, ["--extractor-args", `youtube:player_client=${client}`, ...args], opts); }
+      catch (e2) { last = e2; console.error(`[yt] ${client} client failed:`, String(e2.stderr || e2.message).split("\n").filter((l) => /ERROR/.test(l)).pop() || ""); }
+    }
+    throw last;
+  }
+}
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 const HAS_FONT = existsSync(FONT);
 const WORK_ROOT = existsSync("/data") ? "/data/work" : os.tmpdir();
-const YTDLP = ["--no-playlist", "--no-warnings", "--socket-timeout", "30", "--retries", "5",
+// --js-runtimes node: YouTube pages need a JavaScript runtime to unlock their video links; Node is already in the image.
+const YTDLP = ["--no-playlist", "--no-warnings", "--socket-timeout", "30", "--retries", "5", "--js-runtimes", "node",
   ...(existsSync("/opt/bgutil/server/build") ? ["--extractor-args", "youtubepot-bgutilscript:server_home=/opt/bgutil/server"] : [])];
 // Optional: YouTube cookies (Netscape format) in YT_COOKIES lets YouTube links work from the server.
 const COOKIES = path.join(os.tmpdir(), "yt-cookies.txt");
@@ -171,7 +189,7 @@ async function probe(url) {
   } catch (e) {
     const msg = String(e.stderr || e.message).split("\n").filter((l) => /ERROR/.test(l)).pop() || firstLine(e.stderr || e.message);
     console.error("[probe]", url, msg);
-    if (/sign in|bot|isn.t available|video unavailable/i.test(msg) && /youtu/i.test(url))
+    if (/sign in|bot|player response|isn.t available|video unavailable/i.test(msg) && /youtu/i.test(url))
       throw new ClipError("YouTube blocked Klipit from opening this video. Download it (YouTube Studio > Content > Download) and tap Upload the video file.");
     if (/kick\.com/i.test(url)) {
       if (/^https:\/\/kick\.com\/[\w-]+$/i.test(url)) throw new ClipError("That Kick channel is not live right now, or Kick turned Klipit away. Paste a Kick VOD or clip link, or upload the recording.");

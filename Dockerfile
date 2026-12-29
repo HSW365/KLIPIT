@@ -3,7 +3,7 @@ FROM node:22-slim
 # ffmpeg + fonts for rendering, yt-dlp for reading streams, faster-whisper for free local speech-to-text
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg python3 python3-pip fonts-dejavu ca-certificates git \
-  && pip3 install --no-cache-dir --break-system-packages -U yt-dlp faster-whisper bgutil-ytdlp-pot-provider==2.0.2 \
+  && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" faster-whisper bgutil-ytdlp-pot-provider==2.0.2 \
   && python3 -c "from faster_whisper import WhisperModel; WhisperModel('tiny.en', device='cpu', compute_type='int8', download_root='/opt/whisper')" \
   && apt-get clean && rm -rf /var/lib/apt/lists/* /root/.cache
 
