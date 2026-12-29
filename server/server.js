@@ -19,6 +19,7 @@ import { startWatch, watchState, watchTick } from "./lib/watch.js";
 import { startPrune, pruneState, pruneTick } from "./lib/prune.js";
 import { startDaily, dailyState, dailyTick, queueForYouTube } from "./lib/daily.js";
 import { startKick, kickState } from "./lib/kick.js";
+import { CLIP_DIR } from "./lib/localdb.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -493,6 +494,8 @@ app.post("/api/selftest", testKey, (req, res) => {
 });
 app.get("/api/selftest/:id", testKey, (req, res) => res.json(selftests.get(req.params.id) || { error: "No such test." }));
 
+// Clip videos kept on this server's disk (when the hosted database is unreachable).
+app.use("/clips", (req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); }, express.static(CLIP_DIR, { maxAge: "7d", fallthrough: false }));
 app.use("/yt", (req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
 app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["html"], maxAge: "1h", setHeaders: (res, p) => { if (/\.(html|js|css)$/.test(p)) res.setHeader("Cache-Control", "no-cache"); } }));
 app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html"), { cacheControl: false, headers: { "Cache-Control": "no-cache" } }));

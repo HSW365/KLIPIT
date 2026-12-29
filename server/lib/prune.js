@@ -5,7 +5,8 @@
 //  3. clip files no job points to anymore are deleted;
 //  4. old finished jobs left with no clips are removed, so the library stays clean.
 // PRUNE=off stops it.
-import { supaClient } from "./supabase.js";
+import { supaClient, usingLocal } from "./supabase.js";
+import { prune as localPrune } from "./localdb.js";
 
 const BUCKET = "klipit-clips";
 const keep = () => (Number(process.env.KEEP_CLIPS) >= 0 && process.env.KEEP_CLIPS !== "" ? Number(process.env.KEEP_CLIPS) : 3);
@@ -24,6 +25,11 @@ async function removeFiles(db, paths) {
 
 export async function pruneTick(busyJobIds = []) {
   if (process.env.PRUNE === "off") return pruneState();
+  if (await usingLocal()) {
+    const r = await localPrune(busyJobIds);
+    last = { at: new Date().toISOString(), note: `disk storage: deleted ${r.deleted} clips, ${r.jobsGone} empty jobs` };
+    return pruneState();
+  }
   const db = supaClient();
   const { data: jobs, error } = await db.from("klipit_jobs").select("id,status,clips,created_at").order("created_at", { ascending: false });
   if (error) throw error;

@@ -1,4 +1,26 @@
 import { createClient } from "@supabase/supabase-js";
+import * as local from "./localdb.js";
+
+// When the hosted database can't be reached, Klipit keeps running on its own disk storage (localdb.js).
+// KLIPIT_DB=local forces disk storage, KLIPIT_DB=hosted forces the database.
+let localOn = false, checkedAt = 0;
+export async function usingLocal() {
+  if (process.env.KLIPIT_DB === "local") return true;
+  if (process.env.KLIPIT_DB === "hosted") return false;
+  if (Date.now() - checkedAt < 120e3) return localOn;
+  checkedAt = Date.now();
+  const was = localOn;
+  const url = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) localOn = true;
+  else {
+    try {
+      const r = await fetch(`${url}/rest/v1/klipit_jobs?select=id&limit=1`, { headers: { apikey: key, Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(6000) });
+      localOn = !r.ok;
+    } catch { localOn = true; }
+  }
+  if (was !== localOn) console.log(localOn ? "[db] hosted database unreachable: using Klipit's own disk storage" : "[db] hosted database back");
+  return localOn;
+}
 
 // Lazy singleton — never throw at import so the app still boots (and serves the
 // landing page) when env vars aren't set yet. Only DB-backed calls error.
@@ -17,6 +39,7 @@ export function supaClient() {
 // --- users / subscriptions ---
 
 export async function upsertSubscriber({ email, stripeCustomerId, tier, status, currentPeriodEnd }) {
+  if (await usingLocal()) throw new Error("Plans and orders are unavailable right now.");
   const { data, error } = await supaClient()
     .from("klipit_subscribers")
     .upsert(
@@ -42,6 +65,7 @@ export async function getSubscriberByEmail(email) {
   // HSW365 owner emails always get Elite, free, forever (isComp() treats "comp_" as owner, no billing).
   if (OWNER_EMAILS.includes(String(email || "").toLowerCase().trim()))
     return { email: String(email).toLowerCase().trim(), tier: "elite", status: "active", stripe_customer_id: "comp_owner", current_period_end: null };
+  if (await usingLocal()) return null;
   // One email can have more than one row (comp + Stripe, or several Stripe customers). Prefer the
   // best active row: real Stripe customer first, then comp, newest first.
   const { data, error } = await supaClient()
@@ -64,6 +88,7 @@ export const isP2P = (sub) => !!sub?.stripe_customer_id?.startsWith("p2p_");
 // --- Cash App / Zelle orders (klipit_orders) ---
 
 export async function createOrder({ email, tier, method, amountCents, payerHandle, code }) {
+  if (await usingLocal()) throw new Error("Plans and orders are unavailable right now.");
   const { data, error } = await supaClient()
     .from("klipit_orders")
     .insert({ email: email.toLowerCase(), tier, method, amount_cents: amountCents, payer_handle: payerHandle || null, code })
@@ -74,6 +99,7 @@ export async function createOrder({ email, tier, method, amountCents, payerHandl
 }
 
 export async function listOrders(limit = 100) {
+  if (await usingLocal()) return [];
   const { data, error } = await supaClient()
     .from("klipit_orders")
     .select("*")
@@ -84,6 +110,7 @@ export async function listOrders(limit = 100) {
 }
 
 export async function getOrder(id) {
+  if (await usingLocal()) return null;
   const { data, error } = await supaClient().from("klipit_orders").select("*").eq("id", id).maybeSingle();
   if (error) throw error;
   return data;
@@ -91,6 +118,7 @@ export async function getOrder(id) {
 
 // The order code is the sign-in code for a Cash App / Zelle plan.
 export async function findOrderByCode(email, code) {
+  if (await usingLocal()) return null;
   const { data, error } = await supaClient()
     .from("klipit_orders")
     .select("*")
@@ -103,6 +131,7 @@ export async function findOrderByCode(email, code) {
 }
 
 export async function latestOrder(email) {
+  if (await usingLocal()) return null;
   const { data, error } = await supaClient()
     .from("klipit_orders")
     .select("id,tier,method,amount_cents,code,status,created_at")
@@ -118,6 +147,7 @@ export async function latestOrder(email) {
 export async function emailInUse(email) {
   const e = String(email).toLowerCase().trim();
   if (OWNER_EMAILS.includes(e)) return true;
+  if (await usingLocal()) return (await local.listJobs(e, 1)).length > 0;
   const db = supaClient();
   const found = await Promise.all([
     db.from("klipit_subscribers").select("id").eq("email", e).limit(1),
@@ -129,6 +159,7 @@ export async function emailInUse(email) {
 }
 
 export async function reviewOrder(id, status, by) {
+  if (await usingLocal()) throw new Error("Plans and orders are unavailable right now.");
   const { data, error } = await supaClient()
     .from("klipit_orders")
     .update({ status, reviewed_at: new Date().toISOString(), reviewed_by: by })
@@ -142,6 +173,7 @@ export async function reviewOrder(id, status, by) {
 
 // Turn on (or extend by 30 days) a plan paid by Cash App / Zelle.
 export async function activateP2P(email, tier, days = 30) {
+  if (await usingLocal()) throw new Error("Plans and orders are unavailable right now.");
   const db = supaClient();
   const id = "p2p_" + email.toLowerCase();
   const { data: cur } = await db.from("klipit_subscribers").select("current_period_end").eq("stripe_customer_id", id).maybeSingle();
@@ -153,6 +185,7 @@ export async function activateP2P(email, tier, days = 30) {
 // --- clip jobs ---
 
 export async function createJob({ email, tier, sourceUrl }) {
+  if (await usingLocal()) return local.createJob({ email, tier, sourceUrl });
   const { data, error } = await supaClient()
     .from("klipit_jobs")
     .insert({ email: email?.toLowerCase(), tier, source_url: sourceUrl, status: "queued" })
@@ -164,6 +197,7 @@ export async function createJob({ email, tier, sourceUrl }) {
 
 // Auto-watch: has this exact VOD already been clipped for this account?
 export async function findJobBySource(email, sourceUrl) {
+  if (await usingLocal()) return local.findJobBySource(email, sourceUrl);
   const { data, error } = await supaClient()
     .from("klipit_jobs")
     .select("id,status")
@@ -175,6 +209,7 @@ export async function findJobBySource(email, sourceUrl) {
 }
 
 export async function updateJob(id, patch) {
+  if (await usingLocal()) return local.updateJob(id, patch);
   const { data, error } = await supaClient()
     .from("klipit_jobs")
     .update({ ...patch, updated_at: new Date().toISOString() })
@@ -186,6 +221,7 @@ export async function updateJob(id, patch) {
 }
 
 export async function listJobs(email, limit = 25) {
+  if (await usingLocal()) return local.listJobs(email, limit);
   const { data, error } = await supaClient()
     .from("klipit_jobs")
     .select("id,source_url,source_title,status,progress,error,clips,created_at,updated_at")
@@ -199,6 +235,7 @@ export async function listJobs(email, limit = 25) {
 export const RETRY_MARK = "Starting again after a restart";
 // Returns link jobs that a restart cut off before any clip was made, so the server can run them once more.
 export async function failStuckJobs() {
+  if (await usingLocal()) return local.failStuckJobs();
   const again = [];
   const db = supaClient();
   const { data, error } = await db.from("klipit_jobs").select("id, clips, email, tier, source_url, progress, created_at").in("status", ["queued", "processing"]);
@@ -224,6 +261,7 @@ export async function failStuckJobs() {
 }
 
 export async function getJob(id) {
+  if (await usingLocal()) return local.getJob(id);
   const { data, error } = await supaClient().from("klipit_jobs").select("*").eq("id", id).maybeSingle();
   if (error) throw error;
   return data;
@@ -232,6 +270,7 @@ export async function getJob(id) {
 // --- storage ---
 
 export async function uploadClip(localPath, destName) {
+  if (await usingLocal()) return local.saveClip(localPath, destName);
   const fs = await import("node:fs/promises");
   // Supabase rejects objects over the project upload cap (50MB on the free plan). Shrink oversized clips first.
   const LIMIT = 45 * 1024 * 1024;
@@ -272,6 +311,7 @@ export async function setClipYt(jobId, index, patch) {
 }
 
 export async function listYtQueue() {
+  if (await usingLocal()) return local.listYtQueue();
   const { data, error } = await supaClient()
     .from("klipit_jobs")
     .select("id,email,source_title,source_url,clips")
@@ -288,6 +328,7 @@ export async function listYtQueue() {
 // --- auto-publisher queue (clips[i].pub = "queued" | "posted" | "failed") ---
 
 export async function listPubQueue() {
+  if (await usingLocal()) return local.listPubQueue();
   const { data, error } = await supaClient()
     .from("klipit_jobs")
     .select("id,email,source_title,source_url,status,created_at,clips")
@@ -299,6 +340,7 @@ export async function listPubQueue() {
 }
 
 export async function listRecentJobsWithClips(sinceIso) {
+  if (await usingLocal()) return local.listRecentJobsWithClips(sinceIso);
   const { data, error } = await supaClient()
     .from("klipit_jobs")
     .select("id,clips,updated_at")
