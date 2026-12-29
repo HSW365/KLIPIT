@@ -469,6 +469,30 @@ async function pump() {
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "clip";
 
+// Owner self-test (x-queue-key or SELFTEST_KEY): runs one link through the clipper without saving anything, to check a platform works.
+const selftests = new Map();
+const testKey = (req, res, next) => {
+  const k = String(req.headers["x-queue-key"] || "");
+  return [process.env.YT_QUEUE_KEY, process.env.SELFTEST_KEY].some((v) => v && safeEqual(k, v)) ? next() : res.status(401).json({ error: "No." });
+};
+app.post("/api/selftest", testKey, (req, res) => {
+  const link = normalizeSource(req.body?.url);
+  if (!link.ok) return res.status(400).json({ error: link.error });
+  if (running || [...selftests.values()].some((t) => !t.done)) return res.status(409).json({ error: "Busy. Try again in a minute." });
+  const id = crypto.randomUUID().slice(0, 8);
+  const t = { id, url: link.url, platform: link.platform, steps: [], done: false, at: Date.now() };
+  selftests.set(id, t);
+  const tier = { ...getTier("starter"), clipsPerStream: 1, maxMinutes: Math.min(10, Number(req.body?.minutes) || 6) };
+  clipStream(link.url, tier, (m) => t.steps.push(m), async (c) => {
+    const d = await import("node:child_process").then(({ execFileSync }) => execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration,size", "-of", "csv=p=0", c.file]).toString().trim());
+    t.clip = { title: c.title, start: c.start, end: c.end, probe: d };
+  }).then(async ({ work, title }) => { t.title = title; t.ok = true; await fs.rm(work, { recursive: true, force: true }).catch(() => {}); })
+    .catch((e) => { t.ok = false; t.error = e instanceof ClipError ? e.message : String(e.message).slice(0, 300); })
+    .finally(() => { t.done = true; t.secs = Math.round((Date.now() - t.at) / 1000); });
+  res.json({ id });
+});
+app.get("/api/selftest/:id", testKey, (req, res) => res.json(selftests.get(req.params.id) || { error: "No such test." }));
+
 app.use("/yt", (req, res, next) => { res.setHeader("Access-Control-Allow-Origin", "*"); next(); });
 app.use(express.static(path.join(__dirname, "..", "public"), { extensions: ["html"], maxAge: "1h", setHeaders: (res, p) => { if (/\.(html|js|css)$/.test(p)) res.setHeader("Cache-Control", "no-cache"); } }));
 app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html"), { cacheControl: false, headers: { "Cache-Control": "no-cache" } }));

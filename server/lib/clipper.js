@@ -7,12 +7,30 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pickHighlights, rankCandidates } from "./highlights.js";
 
-const run = promisify(execFile);
+const exec = promisify(execFile);
+// YouTube often turns away server requests with one player client and serves another. When a yt-dlp call on a
+// YouTube link fails that way, it is tried again with the clients that usually still answer servers.
+const YT_FALLBACK = String(process.env.YT_CLIENTS || "tv,web_safari,mweb,android_vr").split(",").map((s) => s.trim()).filter(Boolean);
+const ytBlock = /player response|not a bot|sign in to confirm|HTTP Error 403|requested format is not available|no video formats|n challenge/i;
+async function run(cmd, args, opts) {
+  try { return await exec(cmd, args, opts); }
+  catch (e) {
+    const isYt = cmd === "yt-dlp" && args.some((a) => /youtu\.?be/.test(String(a)));
+    if (!isYt || !ytBlock.test(String(e.stderr || e.message))) throw e;
+    let last = e;
+    for (const client of YT_FALLBACK) {
+      try { return await exec(cmd, ["--extractor-args", `youtube:player_client=${client}`, ...args], opts); }
+      catch (e2) { last = e2; console.error(`[yt] ${client} client failed:`, String(e2.stderr || e2.message).split("\n").filter((l) => /ERROR/.test(l)).pop() || ""); }
+    }
+    throw last;
+  }
+}
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 const HAS_FONT = existsSync(FONT);
 const WORK_ROOT = existsSync("/data") ? "/data/work" : os.tmpdir();
-const YTDLP = ["--no-playlist", "--no-warnings", "--socket-timeout", "30", "--retries", "5",
+// --js-runtimes node: YouTube pages need a JavaScript runtime to unlock their video links; Node is already in the image.
+const YTDLP = ["--no-playlist", "--no-warnings", "--socket-timeout", "30", "--retries", "5", "--js-runtimes", "node",
   ...(existsSync("/opt/bgutil/server/build") ? ["--extractor-args", "youtubepot-bgutilscript:server_home=/opt/bgutil/server"] : [])];
 // Optional: YouTube cookies (Netscape format) in YT_COOKIES lets YouTube links work from the server.
 const COOKIES = path.join(os.tmpdir(), "yt-cookies.txt");
@@ -34,13 +52,23 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
   try {
     onProgress("Reading the stream");
     sourceUrl = await resolveChannel(sourceUrl, onProgress);
-    const info = isFile(sourceUrl) ? await probeFile(filePath(sourceUrl)) : await probe(sourceUrl);
-    if (info.isLive) throw new ClipError("That stream is still live. Paste the link again once it ends and the VOD is up.");
-    const window = Math.min(tier.maxMinutes * 60, info.duration || tier.maxMinutes * 60);
+    let info = isFile(sourceUrl) ? await probeFile(filePath(sourceUrl)) : await probe(sourceUrl);
+    // A broadcast Twitch is still recording reads as live; with a scan range it is clipped like a VOD.
+    if (info.isLive && tier.scanFrom === undefined) {
+      // Live right now: record the next few minutes of the stream, then clip that recording.
+      const secs = liveSeconds(tier);
+      onProgress(`Recording ${Math.round(secs / 60)} minutes of the live stream`);
+      const file = await captureLive(sourceUrl, secs, work);
+      sourceUrl = "file://" + encodeURI(file);
+      info = { ...(await probeFile(file)), title: info.title };
+    }
+    // tier.scanFrom (seconds) scans a later part of a long broadcast, e.g. the last 24 hours of a 24/7 stream.
+    const from = isFile(sourceUrl) ? 0 : Math.max(0, Math.floor(tier.scanFrom || 0));
+    const window = Math.min(tier.maxMinutes * 60, info.duration ? Math.max(60, info.duration - from) : tier.maxMinutes * 60);
 
     let picks = [];
     onProgress("Checking for captions");
-    const transcript = isFile(sourceUrl) ? [] : await fetchTranscript(sourceUrl, work);
+    const transcript = isFile(sourceUrl) || from ? [] : await fetchTranscript(sourceUrl, work);
     if (transcript.length > 20) {
       onProgress("Finding the best moments");
       picks = await pickHighlights(transcript, tier.clipsPerStream, window).catch((e) => {
@@ -49,7 +77,7 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
       });
     }
     if (!picks.length) {
-      picks = await audioHighlights(sourceUrl, window, tier.clipsPerStream, work, onProgress);
+      picks = await audioHighlights(sourceUrl, window, tier.clipsPerStream, work, onProgress, from);
     }
     if (!picks.length) throw new ClipError("Klipit could not find clear highlight moments in that stream. Try a longer stream or a different VOD.");
 
@@ -77,27 +105,80 @@ export async function clipStream(sourceUrl, tier, onProgress = () => {}, onClip 
   }
 }
 
-// Kick VOD URLs go through normal yt-dlp extraction. Access failures remain failures.
-// A Twitch channel link (twitch.tv/name) means "their most recent broadcast".
+// Channel links: Twitch and YouTube channels mean "live now, or the latest broadcast". Kick channels are read live.
+const TWITCH_GQL = { "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Content-Type": "application/json" };
 export async function resolveChannel(url, onProgress = () => {}) {
-  const m = url.match(/^https?:\/\/(?:www\.|m\.)?twitch\.tv\/([a-z0-9_]{3,25})\/?(?:\?.*)?$/i);
-  if (!m || ["videos", "directory", "search", "settings"].includes(m[1].toLowerCase())) return url;
-  onProgress(`Finding ${m[1]}'s latest broadcast`);
+  const tw = url.match(/^https?:\/\/(?:www\.|m\.)?twitch\.tv\/([a-z0-9_]{3,25})\/?(?:\?.*)?$/i);
+  if (tw && !["videos", "directory", "search", "settings"].includes(tw[1].toLowerCase())) return resolveTwitch(tw[1].toLowerCase(), onProgress);
+  const yt = url.match(/^https:\/\/www\.youtube\.com\/((?:@[\w.-]+)|(?:(?:channel|c|user)\/[\w.-]+))\/?$/);
+  if (yt) return resolveYouTube(yt[1], onProgress);
+  return url;
+}
+
+async function resolveTwitch(login, onProgress) {
+  onProgress(`Finding ${login}'s stream`);
   try {
     const r = await fetch("https://gql.twitch.tv/gql", {
-      method: "POST",
-      headers: { "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Content-Type": "application/json" },
-      body: JSON.stringify({ query: `query{user(login:${JSON.stringify(m[1].toLowerCase())}){videos(first:3,type:ARCHIVE,sort:TIME){edges{node{id status}}}}}` }),
+      method: "POST", headers: TWITCH_GQL, signal: AbortSignal.timeout(20e3),
+      body: JSON.stringify({ query: `query{user(login:${JSON.stringify(login)}){stream{id} videos(first:3,type:ARCHIVE,sort:TIME){edges{node{id status}}}}}` }),
     });
     const j = await r.json();
+    if (j?.data && !j.data.user) throw new ClipError(`There is no Twitch channel called ${login}.`);
+    if (j?.data?.user?.stream?.id) return `https://www.twitch.tv/${login}`; // live now: the live stream gets recorded
     const id = j?.data?.user?.videos?.edges?.map((e) => e.node).find((n) => n.status !== "RECORDING")?.id;
     if (id) return `https://www.twitch.tv/videos/${id}`;
-    if (j?.data && !j.data.user) throw new ClipError(`There is no Twitch channel called ${m[1]}.`);
   } catch (e) {
     if (e instanceof ClipError) throw e;
-    console.error("[resolve]", m[1], e.message);
+    console.error("[resolve twitch]", login, e.message);
   }
-  throw new ClipError(`${m[1]} has no past broadcasts saved on Twitch. Paste a VOD link instead.`);
+  throw new ClipError(`${login} is not live and has no past broadcasts saved on Twitch. Paste a VOD link instead.`);
+}
+
+async function resolveYouTube(ch, onProgress) {
+  onProgress("Finding the channel's stream");
+  const base = `https://www.youtube.com/${ch}`;
+  try {
+    const { stdout } = await run("yt-dlp", [...YTDLP, "--skip-download", "--print", "%(id)s\t%(is_live)s", `${base}/live`], { timeout: 60e3, maxBuffer: 1 << 20 });
+    const [id, live] = stdout.trim().split("\n").pop().split("\t");
+    if (/^[\w-]{11}$/.test(id) && live === "True") return `https://www.youtube.com/watch?v=${id}`;
+  } catch { /* not live right now */ }
+  for (const tab of ["streams", "videos"]) {
+    try {
+      const { stdout } = await run("yt-dlp", [...YTDLP.filter((a) => a !== "--no-playlist"), "--flat-playlist", "--playlist-end", "1", "--print", "%(id)s", `${base}/${tab}`], { timeout: 60e3, maxBuffer: 1 << 20 });
+      const id = stdout.trim().split("\n").pop();
+      if (/^[\w-]{11}$/.test(id)) return `https://www.youtube.com/watch?v=${id}`;
+    } catch (e) { console.error("[resolve youtube]", ch, tab, firstLine(e.stderr || e.message)); }
+  }
+  throw new ClipError("Klipit could not find a live stream or a past stream on that YouTube channel. Paste the video link instead.");
+}
+
+// How much of a live stream to record: LIVE_CAPTURE_SECONDS (default 5 minutes), never past the plan's scan limit or 10 minutes.
+export const liveSeconds = (tier) => Math.max(90, Math.min(Number(process.env.LIVE_CAPTURE_SECONDS) || 300, 600, (tier?.maxMinutes || 10) * 60));
+
+// Records the next `secs` seconds of a live stream to an MP4 with ffmpeg (stream copy, so it needs almost no memory).
+export async function captureLive(url, secs, work) {
+  let urls;
+  try {
+    const { stdout } = await run("yt-dlp", [...YTDLP, "-f", "b[height<=720]/best[height<=720]/b/bv*+ba", "-g", url], { timeout: 90e3, maxBuffer: 1 << 20 });
+    urls = stdout.trim().split("\n").filter((l) => /^https?:/.test(l)).slice(0, 2);
+  } catch (e) {
+    console.error("[live]", url, firstLine(e.stderr || e.message));
+  }
+  if (!urls?.length) throw new ClipError("Klipit could not open that live stream. If it just ended, paste the link again once the replay is up.");
+  const file = path.join(work, "live.mp4");
+  const inputs = urls.flatMap((u) => ["-rw_timeout", "20000000", "-i", u]);
+  const maps = urls.length > 1 ? ["-map", "0:v:0", "-map", "1:a:0?"] : ["-map", "0:v:0", "-map", "0:a:0?"];
+  try {
+    await run("ffmpeg", ["-nostdin", "-y", "-loglevel", "error", ...inputs, "-t", String(secs), ...maps, "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", file],
+      { timeout: (secs + 120) * 1000, maxBuffer: 1 << 20 });
+  } catch (e) {
+    // a stream that ends early still leaves a usable recording
+    if (!existsSync(file)) throw new ClipError("The live stream stopped before Klipit could record it.");
+    console.error("[live] recording ended early:", lastLine(e.stderr || e.message));
+  }
+  const got = await seconds(file).catch(() => 0);
+  if (!(got > 45)) throw new ClipError("The live stream gave Klipit less than a minute of video. Try again while the stream is running, or paste the replay link.");
+  return file;
 }
 
 async function probe(url) {
@@ -108,10 +189,15 @@ async function probe(url) {
   } catch (e) {
     const msg = String(e.stderr || e.message).split("\n").filter((l) => /ERROR/.test(l)).pop() || firstLine(e.stderr || e.message);
     console.error("[probe]", url, msg);
-    if (/sign in|bot|isn.t available|video unavailable/i.test(msg) && /youtu/i.test(url))
+    if (/sign in|bot|player response|isn.t available|video unavailable/i.test(msg) && /youtu/i.test(url))
       throw new ClipError("YouTube blocked Klipit from opening this video. Download it (YouTube Studio > Content > Download) and tap Upload the video file.");
-    if (/kick\.com/i.test(url)) throw new ClipError("Kick did not provide accessible video. Upload an authorized recording instead.");
-    if (/unsupported url/i.test(msg)) throw new ClipError("That video link is not supported.");
+    if (/kick\.com/i.test(url)) {
+      if (/^https:\/\/kick\.com\/[\w-]+$/i.test(url)) throw new ClipError("That Kick channel is not live right now, or Kick turned Klipit away. Paste a Kick VOD or clip link, or upload the recording.");
+      throw new ClipError("Kick did not let Klipit open that video. Download it from Kick and tap Upload the video file.");
+    }
+    if (/instagram\.com/i.test(url)) throw new ClipError("Instagram only shows that video to signed-in viewers. Save the video (or the live replay) and tap Upload the video file.");
+    if (/facebook\.com|fb\.watch/i.test(url) && /login|log in|private|cannot parse|unavailable/i.test(msg)) throw new ClipError("Facebook keeps that video private. Make the video public, or download it and tap Upload the video file.");
+    if (/unsupported url/i.test(msg)) throw new ClipError("Klipit could not find a video on that page. Open the stream or video itself and copy its link.");
     throw new ClipError(`Could not open that link. ${msg.replace(/^ERROR:\s*/, "")}`);
   }
 }
@@ -135,7 +221,7 @@ async function fetchTranscript(url, work) {
 
 // No captions (most Twitch/Kick VODs): find the loudest reactions in the audio, transcribe just those
 // windows locally, then let Claude pick and title the best ones.
-async function audioHighlights(url, windowSec, count, work, onProgress) {
+async function audioHighlights(url, windowSec, count, work, onProgress, from = 0) {
   onProgress("Listening to the stream");
   let src;
   if (isFile(url)) src = filePath(url);
@@ -144,15 +230,15 @@ async function audioHighlights(url, windowSec, count, work, onProgress) {
     src = audioUrl.trim().split("\n")[0];
   }
   const local = path.join(work, "audio.ogg");
-  const rms = await loudnessPerSecond(src, windowSec, local, (s) => onProgress(`Listening to the stream (${Math.min(99, Math.round((s / windowSec) * 100))}%)`));
+  const rms = await loudnessPerSecond(src, windowSec, local, from, (s) => onProgress(`Listening to the stream (${Math.min(99, Math.round((s / windowSec) * 100))}%)`));
   if (rms.length < 30) return [];
 
   // smooth over 3s, score against a rolling 2-minute baseline so loud games don't drown everything
   const sm = rms.map((_, i) => avg(rms.slice(Math.max(0, i - 1), i + 2)));
   const score = sm.map((v, i) => v - avg(sm.slice(Math.max(0, i - 60), i + 60)));
   // skip the "starting soon" intro and the outro, where streams are usually not in the game yet
-  const intro = rms.length > 1800 ? Math.min(600, rms.length * 0.08) : 0;
-  const outro = rms.length > 1800 ? 180 : 0;
+  const intro = !from && rms.length > 1800 ? Math.min(600, rms.length * 0.08) : 0;
+  const outro = !from && rms.length > 1800 ? 180 : 0;
   score.forEach((_, i) => { if (i < intro || i > rms.length - outro) score[i] = -Infinity; });
   const order = score.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]);
   const peaks = [];
@@ -190,12 +276,14 @@ async function audioHighlights(url, windowSec, count, work, onProgress) {
   }
 
   onProgress("Picking the best moments");
+  // times so far count from the start of the scanned part; clips are cut from the whole broadcast
+  if (from) cands.forEach((c) => { c.start += from; c.end += from; c.peak += from; });
   return rankCandidates(cands, count);
 }
 
-function loudnessPerSecond(src, windowSec, saveTo, onSec) {
+function loudnessPerSecond(src, windowSec, saveTo, from, onSec) {
   return new Promise((resolve, reject) => {
-    const args = ["-hide_banner", "-nostats", "-t", String(windowSec), "-i", src, "-vn", "-ac", "1",
+    const args = ["-hide_banner", "-nostats", ...(from ? ["-ss", String(from)] : []), "-t", String(windowSec), "-i", src, "-vn", "-ac", "1",
       "-af", "aresample=8000,asetnsamples=n=8000:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
       "-f", "null", "-",
       "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k", "-y", saveTo];
