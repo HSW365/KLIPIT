@@ -132,10 +132,10 @@
     e.preventDefault();
     if (mode === "setup" && !code.value.trim()) { msg.textContent = "Enter your setup code."; return; }
     if (!/^\d{6,10}$/.test(pin.value)) { msg.textContent = "PIN is 6 to 10 digits."; return; }
-    go.disabled = true; msg.textContent = "";
+    go.disabled = true; msg.textContent = "Checking your PIN. This can take up to a minute.";
     var body = mode === "setup" ? { a: "setup", code: code.value, pin: pin.value } : { a: "login", pin: pin.value };
     call(body).then(function (r) {
-      go.disabled = false;
+      go.disabled = false; msg.textContent = "";
       if (r && r.ok && r.token) { setOwner(true, r.token); setMode("vip"); toast("VIP all access is on"); }
       else if (r && r.needSetup) { setMode("setup"); msg.textContent = r.error; }
       else { msg.textContent = (r && r.error) || "Try again."; pin.value = ""; pin.focus(); }

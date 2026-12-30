@@ -205,8 +205,10 @@ app.post("/api/auth/owner", async (req, res) => {
     if (limited(`own:${req.ip}`, 30)) return res.status(429).json({ error: "Too many tries. Wait 15 minutes." });
     const t = String(req.body?.token || "");
     if (!t.includes(".")) return res.status(401).json({ error: "Owner session ended. Enter your PIN again." });
-    const r = await fetch(OWNER_PIN_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ a: "verify", token: t }) });
-    const j = await r.json().catch(() => ({}));
+    const r = await fetch(OWNER_PIN_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ a: "verify", token: t }), signal: AbortSignal.timeout(60e3) });
+    const j = await r.json().catch(() => ({ error: "no answer" }));
+    // The PIN service answered with a problem (waking up), not "bad token": keep the session, ask to retry.
+    if (!j.ok && j.error) return res.status(503).json({ error: "The PIN service is waking up. Try again in a minute." });
     if (!j.ok) return res.status(401).json({ error: "Owner session ended. Enter your PIN again." });
     const email = "hsw365media@gmail.com";
     res.json({ token: issueToken(email), email });
